@@ -1,0 +1,15 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace AudioNovelify.Infrastructure;
+
+public sealed class JobStore(NovelDbContext db)
+{
+    public async Task<int> ResetStuckGeneratingAsync(CancellationToken ct = default)
+    {
+        var stuck = await db.ScriptRows.Where(r => r.Status == "generating").ToListAsync(ct);
+        foreach (var row in stuck)
+            row.Status = "pending";
+        await db.SaveChangesAsync(ct);
+        return stuck.Count;
+    }
+}
