@@ -1,0 +1,11 @@
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\bin\Debug\net10.0\AudioNovelify.Core.deps.json
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\bin\Debug\net10.0\AudioNovelify.Core.dll
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\bin\Debug\net10.0\AudioNovelify.Core.pdb
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\AudioNovelify.Core.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\AudioNovelify.Core.AssemblyInfoInputs.cache
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\AudioNovelify.Core.AssemblyInfo.cs
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\AudioNovelify.Core.csproj.CoreCompileInputs.cache
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\AudioNovelify.Core.dll
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\refint\AudioNovelify.Core.dll
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\AudioNovelify.Core.pdb
+C:\Users\nguye\Desktop\AudioNovelify\src\AudioNovelify.Core\obj\Debug\net10.0\ref\AudioNovelify.Core.dll
