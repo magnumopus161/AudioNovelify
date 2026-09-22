@@ -1,7 +1,10 @@
 @page "/voices"
+@using AudioNovelify.Gateway
 @using AudioNovelify.Infrastructure
 @inject NovelDbContext Db
 @inject ConfigurationStore Config
+@inject PersonaService PersonaSvc
+@inject TtsGateway Tts
 
 <h1>Voices</h1>
 <button @onclick="Persona">Generate Personas</button>
@@ -29,7 +32,24 @@
             if (aliasEdits.ContainsKey(k)) aliasEdits[k] = v;
     }
 
-    private void Persona() => status = "Persona generation runs in Plan 04.";
+    private async Task Persona()
+    {
+        status = "Generating personas...";
+        var rows = Db.ScriptRows.ToList();
+        foreach (var s in speakers)
+        {
+            var samples = rows.Where(r => r.Speaker == s).Select(r => r.Text).Take(20).ToList();
+            var p = await PersonaSvc.GenerateAsync(s, samples);
+            var wav = await Tts.VoiceDesignAsync(p.Description, p.SampleText);
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioNovelify", "designed_voices");
+            Directory.CreateDirectory(dir);
+            var refPath = Path.Combine(dir, $"{s.ToLowerInvariant()}.wav");
+            await File.WriteAllBytesAsync(refPath, wav);
+            Config.VoiceAssignments[s] = refPath;
+        }
+        await Config.SaveAsync();
+        status = $"Assigned {speakers.Count} clone voices.";
+    }
 
     private async Task Save()
     {

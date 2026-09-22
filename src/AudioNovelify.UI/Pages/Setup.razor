@@ -6,6 +6,8 @@
 <label>LLM API Key <input @bind="Config.LlmApiKey" type="password" /></label>
 <label>LLM Model <input @bind="Config.LlmModel" /></label>
 <label>TTS Voice <input @bind="Config.Voice" /></label>
+<label>Annotate prompt file <input @bind="Config.AnnotatePromptPath" placeholder="(default)" /></label>
+<label>Review prompt file <input @bind="Config.ReviewPromptPath" placeholder="(default)" /></label>
 <button @onclick="Save">Save Configuration</button>
 <p>@status</p>
 @code {

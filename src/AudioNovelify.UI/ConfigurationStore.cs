@@ -11,6 +11,9 @@ public sealed class ConfigurationStore
     public string LlmModel { get; set; } = "qwen";
     public string Voice { get; set; } = "Ryan";
     public Dictionary<string, string> Aliases { get; set; } = new();
+    public Dictionary<string, string> VoiceAssignments { get; set; } = new();
+    public string AnnotatePromptPath { get; set; } = "";
+    public string ReviewPromptPath { get; set; } = "";
 
     public Task SaveAsync()
     {
