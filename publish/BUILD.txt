@@ -1,0 +1,27 @@
+# AudioNovelify Windows publish — build record (Plan 03 Task 5)
+
+Date: 2026-09-23
+SDK: 10.0.400 (runtimes 10.0.8/10.0.11 present)
+MAUI workload: maui-windows 10.0.20
+
+Publish command:
+  dotnet publish src/AudioNovelify.Hybrid/ -f net10.0-windows10.0.19041.0 -c Release -o publish/
+Result: SUCCEED, AudioNovelify.Hybrid.exe (295,936 bytes) + full unpackaged output.
+
+Automated tests: 21/21 PASS (Core 9, Gateway 7, Infra 2, UI 3).
+
+Smoke boot: BLOCKED (open issue, not a code defect in app logic).
+- Symptom: exe exits during window activation; Event Viewer shows native
+  fault in Microsoft.UI.Xaml.dll (3.1.7.0), 0xc000027b, no managed exception.
+- Proven by bisection: managed code runs through CreateWindow return
+  (MainPage constructs fine); crash occurs between CreateWindow and OnStart.
+- Ruled out: TitleBarKit frame + Maui hook, BlazorWebView (plain Label page
+  crashes identically), missing wwwroot/WebView2 (both present, WebView2
+  153.x installed), missing app.manifest/ApplicationId (added, no change),
+  publish-vs-debug (both crash), WindowsAppSDKSelfContained (no change).
+- Control: stock `dotnet new maui` template published unpackaged RUNS on
+  this machine, so the environment can activate unpackaged WinUI.
+- Suspect remaining: project-level packaging delta (Sdk Razor vs Sdk,
+  MAUI SingleProject asset pipeline) — needs a Windows dev with VS
+  debugger or a maui-blazor template diff to close.
+- Workaround for QA: F5 from Visual Studio on a dev machine.
