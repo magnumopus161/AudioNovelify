@@ -1,4 +1,5 @@
 using AudioNovelify.Gateway;
+using AudioNovelify.Hybrid.Services;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
 using BlazorHybrid.TitleBarKit;
@@ -40,6 +41,19 @@ public static class MauiProgram
             sp.GetRequiredService<HttpClient>(),
             "http://localhost:1234/v1", "local", "qwen"));
         builder.Services.AddSingleton<ConfigurationStore>();
+        builder.Services.AddSingleton(sp => new SidecarProcess(
+            "python",
+            "C:\\Users\\nguye\\Desktop\\AudioNovelify\\engine\\shim.py",
+            "http://127.0.0.1:4200/health"));
+        builder.Services.AddSingleton<RenderQueue>();
+        builder.Services.AddSingleton<UiProgress>();
+        builder.Services.AddSingleton(sp => new TtsGateway(
+            sp.GetRequiredService<HttpClient>(), "http://127.0.0.1:4200"));
+        builder.Services.AddSingleton(sp => new BatchRenderer(
+            sp.GetRequiredService<TtsGateway>(),
+            sp.GetRequiredService<NovelDbContext>(),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioNovelify", "wav")));
+        builder.Services.AddSingleton<AppHost>();
 #if DEBUG
         builder.Services.AddBlazorWebViewDeveloperTools();
         builder.Logging.AddDebug();
