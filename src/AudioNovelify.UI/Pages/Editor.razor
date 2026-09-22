@@ -1,0 +1,57 @@
+@page "/editor"
+@using AudioNovelify.Gateway
+@using AudioNovelify.Infrastructure
+@using AudioNovelify.UI.ViewModels
+@inject NovelDbContext Db
+@inject RenderQueue Queue
+@inject IRenderProgress Progress
+@inject ConfigurationStore Config
+@implements IDisposable
+
+<h1>Editor</h1>
+<button @onclick="RenderPending">Render Pending</button>
+<button @onclick="Merge">Merge All</button>
+<p>Progress: @percent% (@done/@total)</p>
+<table>
+@foreach (var r in rows)
+{
+    <tr><td>@EditorViewModel.DisplayLine(r)</td><td>@EditorViewModel.StatusText(r.Status)</td></tr>
+}
+</table>
+@code {
+    private List<ScriptRow> rows = new();
+    private int done, total, percent;
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+        if (Progress is UiProgress ui)
+            ui.Changed += OnProgress;
+    }
+
+    private void Refresh() => rows = Db.ScriptRows.OrderBy(r => r.Id).ToList();
+
+    private void OnProgress(int id, string status, int d, int t)
+    {
+        done = d; total = t;
+        percent = ProgressAggregator.Percent(d, t);
+        Refresh();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void RenderPending()
+    {
+        var ids = Db.ScriptRows.Where(r => r.Status == "pending").Select(r => r.Id).ToList();
+        total = ids.Count; done = 0; percent = 0;
+        Queue.Enqueue(new RenderJob(ids, new TtsOptions("local", "auto", "English", Config.Voice, null)));
+    }
+
+    private void Merge() => status = "Merging runs from the Result page.";
+    private string status = "";
+
+    public void Dispose()
+    {
+        if (Progress is UiProgress ui)
+            ui.Changed -= OnProgress;
+    }
+}
