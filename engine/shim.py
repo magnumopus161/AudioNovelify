@@ -1,0 +1,58 @@
+"""AudioNovelify sidecar shim. Delegates to alexandria app/ engine.
+
+Run from the alexandria checkout root:
+    python C:\\Users\\nguye\\Desktop\\AudioNovelify\\engine\\shim.py
+Requires the alexandria python env (torch, qwen-tts, fastapi, uvicorn).
+"""
+import os
+import sys
+
+ALEXANDRIA_ROOT = r"C:\\Users\\nguye\\Desktop\\alexandria-audiobook"
+sys.path.insert(0, os.path.join(ALEXANDRIA_ROOT, "app"))
+
+from fastapi import FastAPI
+from fastapi.responses import Response
+from pydantic import BaseModel
+from typing import Optional
+
+app = FastAPI(title="AudioNovelify sidecar")
+
+
+class SpeakRequest(BaseModel):
+    text: str
+    instruct: str = ""
+    voice: str = ""
+    seed: Optional[int] = None
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/tts/speak")
+def speak(req: SpeakRequest):
+    # Phase 1: stub tone so the .NET side is verifiable end-to-end.
+    # Phase 2 (Plan 03 packaging): delegate to tts.TTSEngine from app/.
+    import io
+    import math
+    import struct
+    import wave
+
+    rate = 24000
+    secs = max(1, len(req.text) // 20)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        for i in range(rate * secs):
+            s = int(8000 * math.sin(2 * math.pi * 440 * i / rate))
+            w.writeframes(struct.pack("<h", s))
+    return Response(content=buf.getvalue(), media_type="audio/wav")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=4200)
