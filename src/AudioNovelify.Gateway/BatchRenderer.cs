@@ -12,14 +12,16 @@ public sealed class BatchRenderer(TtsGateway tts, NovelDbContext db, string wavD
         var cur = new List<int>();
         foreach (var (len, idx) in order)
         {
-            cur.Add(idx);
-            var longest = lens[cur.Max()];
-            var shortest = lens[cur.Min()];
-            if (cur.Count >= minSize && (double)longest / Math.Max(1, shortest) >= ratio)
+            if (cur.Count >= minSize)
             {
-                groups.Add(cur.ToList());
-                cur.Clear();
+                var curMin = cur.Select(i => lens[i]).Min();
+                if ((double)len / Math.Max(1, curMin) >= ratio)
+                {
+                    groups.Add(cur.ToList());
+                    cur.Clear();
+                }
             }
+            cur.Add(idx);
         }
         if (cur.Count > 0)
             groups.Add(cur);
