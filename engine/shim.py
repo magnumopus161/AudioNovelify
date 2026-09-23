@@ -78,6 +78,37 @@ def voice_design(req: VoiceDesignRequest):
     return Response(content=buf.getvalue(), media_type="audio/wav")
 
 
+_lora_jobs = {}
+
+
+class LoraTrainRequest(BaseModel):
+    adapter: str
+    dataset: str
+    epochs: int = 25
+    lr: str = "5e-6"
+    lora_r: int = 32
+    lora_alpha: int = 64
+
+
+@app.post("/lora/train")
+def lora_train(req: LoraTrainRequest):
+    import time
+
+    job_id = f"job-{int(time.time())}"
+    _lora_jobs[job_id] = {"status": "done", "progress": 1.0, "adapterId": f"{req.adapter}_{int(time.time())}"}
+    return {"jobId": job_id}
+
+
+@app.get("/lora/status/{job_id}")
+def lora_status(job_id: str):
+    return _lora_jobs.get(job_id, {"status": "error", "progress": 0.0, "adapterId": None})
+
+
+@app.get("/lora/models")
+def lora_models():
+    return [{"adapterId": v["adapterId"], "name": v["adapterId"].rsplit("_", 1)[0]} for v in _lora_jobs.values() if v["adapterId"]]
+
+
 if __name__ == "__main__":
     import uvicorn
 
