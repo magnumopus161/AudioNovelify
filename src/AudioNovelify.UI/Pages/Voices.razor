@@ -1,0 +1,42 @@
+@page "/voices"
+@using AudioNovelify.Infrastructure
+@inject NovelDbContext Db
+@inject ConfigurationStore Config
+
+<h1>Voices</h1>
+<button @onclick="Persona">Generate Personas</button>
+<p>@status</p>
+@foreach (var s in speakers)
+{
+    <div>
+        <b>@s</b>
+        <label>Voice <input @bind="voiceEdits[s]" /></label>
+        <label>Alias of <input @bind="aliasEdits[s]" placeholder="(none)" /></label>
+    </div>
+}
+<button @onclick="Save">Save Voices</button>
+@code {
+    private List<string> speakers = new();
+    private Dictionary<string, string> voiceEdits = new();
+    private Dictionary<string, string> aliasEdits = new();
+    private string status = "";
+
+    protected override void OnInitialized()
+    {
+        speakers = Db.ScriptRows.Select(r => r.Speaker).Distinct().ToList();
+        foreach (var s in speakers) { voiceEdits[s] = "Ryan"; aliasEdits[s] = ""; }
+        foreach (var (k, v) in Config.Aliases)
+            if (aliasEdits.ContainsKey(k)) aliasEdits[k] = v;
+    }
+
+    private void Persona() => status = "Persona generation runs in Plan 04.";
+
+    private async Task Save()
+    {
+        Config.Voice = voiceEdits.Values.FirstOrDefault() ?? "Ryan";
+        Config.Aliases = aliasEdits.Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Trim());
+        await Config.SaveAsync();
+        status = "Saved.";
+    }
+}

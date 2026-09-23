@@ -1,0 +1,9 @@
+@using AudioNovelify.UI
+<Router AppAssembly="@typeof(UiMarker).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="@routeData" />
+    </Found>
+    <NotFound>
+        <p>Page not found.</p>
+    </NotFound>
+</Router>
