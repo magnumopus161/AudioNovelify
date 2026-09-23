@@ -14,6 +14,15 @@ public sealed class TtsGateway(HttpClient http, string sidecarBaseUrl)
         return await res.Content.ReadAsByteArrayAsync(ct);
     }
 
+    public async Task<byte[]> VoiceDesignAsync(string description, string text, CancellationToken ct = default)
+    {
+        var url = sidecarBaseUrl.TrimEnd('/') + "/tts/voice-design";
+        using var res = await http.PostAsJsonAsync(url,
+            new { description, text }, ct);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadAsByteArrayAsync(ct);
+    }
+
     public async Task<bool> CheckHealthAsync(CancellationToken ct = default)
     {
         try

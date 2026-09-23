@@ -52,6 +52,32 @@ def speak(req: SpeakRequest):
     return Response(content=buf.getvalue(), media_type="audio/wav")
 
 
+class VoiceDesignRequest(BaseModel):
+    description: str
+    text: str = "Hello world."
+
+
+@app.post("/tts/voice-design")
+def voice_design(req: VoiceDesignRequest):
+    # Phase 1: stub tone. Phase 2: delegate to VoiceDesign model from app/.
+    import io
+    import math
+    import struct
+    import wave
+
+    rate = 24000
+    secs = max(1, len(req.text) // 20)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        for i in range(rate * secs):
+            s = int(8000 * math.sin(2 * math.pi * 330 * i / rate))
+            w.writeframes(struct.pack("<h", s))
+    return Response(content=buf.getvalue(), media_type="audio/wav")
+
+
 if __name__ == "__main__":
     import uvicorn
 

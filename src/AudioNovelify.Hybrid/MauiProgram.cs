@@ -40,6 +40,9 @@ public static class MauiProgram
         builder.Services.AddSingleton(sp => new LlmScriptReviewer(
             sp.GetRequiredService<HttpClient>(),
             "http://localhost:1234/v1", "local", "qwen"));
+        builder.Services.AddSingleton(sp => new PersonaService(
+            sp.GetRequiredService<HttpClient>(),
+            "http://localhost:1234/v1", "local", "qwen"));
         builder.Services.AddSingleton<ConfigurationStore>();
         builder.Services.AddSingleton(sp => new SidecarProcess(
             "python",
