@@ -1,3 +1,41 @@
 @page "/dataset"
+@using AudioNovelify.Gateway
+@inject TtsGateway Tts
+
 <h1>Dataset Builder</h1>
-<p>Available in Plan 04.</p>
+<input @bind="projectName" placeholder="project name" />
+<input @bind="voiceDescription" placeholder="voice description" size="60" />
+<button @onclick="Create">Create</button>
+<input @bind="sampleText" placeholder="sample text" size="60" />
+<input @bind="sampleEmotion" placeholder="emotion" />
+<button @onclick="AddSample">Add sample</button>
+<button @onclick="PreviewAll">Preview all</button>
+<p>@status</p>
+<ul>
+@foreach (var r in rows) { <li>[@r.Emotion] @r.Text @(r.AudioFile is null ? "(no audio)" : "(audio ok)")</li> }
+</ul>
+@code {
+    private DatasetProjectStore Store => new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AudioNovelify", "datasets"));
+    private string projectName = "", voiceDescription = "", sampleText = "", sampleEmotion = "neutral", status = "";
+    private List<DatasetSample> rows = new();
+
+    private void Create() { Store.Create(projectName, voiceDescription); status = $"Created {projectName}."; Refresh(); }
+    private void AddSample() { Store.AddSample(projectName, sampleText, sampleEmotion); Refresh(); }
+    private async Task PreviewAll()
+    {
+        var p = Store.Load(projectName);
+        for (var i = 0; i < p.Rows.Count; i++)
+        {
+            var wav = await Tts.VoiceDesignAsync(p.Description, p.Rows[i].Text);
+            Store.SaveAudio(projectName, i, wav);
+        }
+        Refresh();
+        status = "Previews ready.";
+    }
+    private void Refresh()
+    {
+        try { rows = Store.Load(projectName).Rows; } catch { rows = new(); }
+    }
+}

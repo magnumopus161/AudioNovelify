@@ -1,3 +1,41 @@
 @page "/training"
+@using AudioNovelify.Gateway
+@inject LoraGateway Lora
+
 <h1>LoRA Training</h1>
-<p>Available in Plan 04.</p>
+<label>Adapter <input @bind="adapter" /></label>
+<label>Dataset <input @bind="dataset" /></label>
+<label>Epochs <input @bind="epochs" type="number" /></label>
+<button @onclick="Start">Start training</button>
+<p>@status</p>
+<ul>
+@foreach (var m in models) { <li>@m.Name (@m.AdapterId)</li> }
+</ul>
+@code {
+    private string adapter = "", dataset = "", status = "";
+    private int epochs = 25;
+    private List<LoraModel> models = new();
+    private System.Threading.Timer? timer;
+
+    private async Task Start()
+    {
+        var jobId = await Lora.StartTrainAsync(new LoraTrainRequest(adapter, dataset, epochs, "5e-6", 32, 64));
+        status = $"Training {jobId}...";
+        timer = new System.Threading.Timer(async _ =>
+        {
+            var st = await Lora.GetStatusAsync(jobId);
+            status = $"{st.Status} {st.Progress:P0}";
+            if (st.Status is "done" or "error")
+            {
+                timer?.Dispose();
+                models = (await Lora.ListModelsAsync()).ToList();
+            }
+            await InvokeAsync(StateHasChanged);
+        }, null, 0, 2000);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        models = (await Lora.ListModelsAsync()).ToList();
+    }
+}
