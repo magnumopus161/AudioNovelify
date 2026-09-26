@@ -21,6 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.UI\AudioNovelify.UI.csproj" />
+    <ProjectReference Include="..\AudioNovelify.Hosting\AudioNovelify.Hosting.csproj" />
     <ProjectReference Include="..\..\vendor\BlazorHybrid.TitleBarKit\src\BlazorHybrid.TitleBarKit\BlazorHybrid.TitleBarKit.csproj" />
   </ItemGroup>
 </Project>

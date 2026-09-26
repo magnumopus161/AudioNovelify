@@ -2,7 +2,7 @@ using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
 
-namespace AudioNovelify.Hybrid.Services;
+namespace AudioNovelify.Hosting;
 
 public sealed class AppHost(
     SidecarProcess sidecar,
@@ -17,11 +17,8 @@ public sealed class AppHost(
 
     public async Task StartAsync()
     {
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AudioNovelify");
-        Directory.CreateDirectory(dir);
-        File.AppendAllText(Path.Combine(dir, "startup.log"), "App started.\n");
+        Directory.CreateDirectory(AppPaths.OverridableRoot);
+        File.AppendAllText(AppPaths.StartupLog, "App started.\n");
         await db.Database.EnsureCreatedAsync();
         await jobs.ResetStuckGeneratingAsync();
         sidecar.Start();

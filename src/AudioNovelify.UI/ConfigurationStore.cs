@@ -1,3 +1,5 @@
+using AudioNovelify.Gateway;
+
 namespace AudioNovelify.UI;
 
 public sealed class ConfigurationStore
@@ -20,5 +22,36 @@ public sealed class ConfigurationStore
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var json = System.Text.Json.JsonSerializer.Serialize(this);
         return File.WriteAllTextAsync(_path, json);
+    }
+
+    public void Load()
+    {
+        if (!File.Exists(_path)) return;
+        try
+        {
+            var loaded = System.Text.Json.JsonSerializer.Deserialize<ConfigurationStore>(File.ReadAllText(_path));
+            if (loaded is null) return;
+            LlmBaseUrl = loaded.LlmBaseUrl;
+            LlmApiKey = loaded.LlmApiKey;
+            LlmModel = loaded.LlmModel;
+            Voice = loaded.Voice;
+            Aliases = loaded.Aliases;
+            VoiceAssignments = loaded.VoiceAssignments;
+            AnnotatePromptPath = loaded.AnnotatePromptPath;
+            ReviewPromptPath = loaded.ReviewPromptPath;
+        }
+        catch (System.Text.Json.JsonException) { }
+    }
+
+    public AppConfig ToAppConfig(string sidecarBaseUrl, string sidecarPythonExe)
+    {
+        var annotate = PromptService.Resolve(AnnotatePromptPath,
+            AppConfig.DefaultAnnotateSystem, AppConfig.DefaultAnnotateUser);
+        var review = PromptService.Resolve(ReviewPromptPath, AppConfig.DefaultReviewSystem, "");
+        return new AppConfig(
+            LlmBaseUrl, LlmApiKey, LlmModel,
+            annotate.System, annotate.User, review.System,
+            sidecarBaseUrl, sidecarPythonExe, AppConfig.ResolveScriptPath(""),
+            Aliases, VoiceAssignments, new Dictionary<string, string>(), Voice);
     }
 }
