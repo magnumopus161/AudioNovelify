@@ -7,6 +7,7 @@
 @inject PersonaService PersonaSvc
 @inject TtsGateway Tts
 @inject DesignLibrary Library
+@inject LoraGateway Lora
 
 <h1>Voices</h1>
 <p>Cast a voice per speaker. A designed voice is a reference clip the renderer sends to the sidecar.</p>
@@ -37,6 +38,15 @@ else
                 <label>Alias of <input @bind="aliasEdits[s]" placeholder="(none)" /></label>
             </td>
             <td>
+                <select @onchange="@(e => adapterEdits[s] = e.Value?.ToString() ?? "")">
+                    <option value="">no adapter</option>
+                    @foreach (var m in adapters)
+                    {
+                        <option value="@m.AdapterId">@m.Name</option>
+                    }
+                </select>
+            </td>
+            <td>
                 @if (File.Exists(voiceEdits.GetValueOrDefault(s) ?? ""))
                 {
                     <audio controls src="@($"data:audio/wav;base64,{Convert.ToBase64String(File.ReadAllBytes(voiceEdits[s]))}")"></audio>
@@ -52,11 +62,13 @@ else
     private List<string> speakers = new();
     private Dictionary<string, string> voiceEdits = new();
     private Dictionary<string, string> aliasEdits = new();
+    private Dictionary<string, string> adapterEdits = new();
     private IReadOnlyList<DesignedVoice> designed = Array.Empty<DesignedVoice>();
+    private List<LoraModel> adapters = new();
     private string status = "";
     private bool busy;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         using var db = DbFactory.CreateDbContext();
         speakers = db.ScriptRows.Select(r => r.Speaker).Distinct().ToList();
@@ -64,8 +76,11 @@ else
         {
             voiceEdits[s] = Config.VoiceAssignments.TryGetValue(s, out var v) ? v : "";
             aliasEdits[s] = Config.Aliases.TryGetValue(s, out var a) ? a : "";
+            adapterEdits[s] = Config.AdapterAssignments.TryGetValue(s, out var ad) ? ad : "";
         }
         designed = Library.Load();
+        try { adapters = (await Lora.ListModelsAsync()).ToList(); }
+        catch (Exception ex) { status = "Adapters unavailable: " + ex.Message; }
     }
 
     private static string PathFor(DesignedVoice v) =>
@@ -110,10 +125,16 @@ else
             else Config.VoiceAssignments[speaker] = voice;
         }
 
-        Config.Voice = voiceEdits.Values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "Ryan";
+        foreach (var (speaker, adapter) in adapterEdits)
+        {
+            if (string.IsNullOrWhiteSpace(adapter)) Config.AdapterAssignments.Remove(speaker);
+            else Config.AdapterAssignments[speaker] = adapter;
+        }
+
         Config.Aliases = aliasEdits.Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
             .ToDictionary(kv => kv.Key, kv => kv.Value.Trim());
         await Config.SaveAsync();
-        status = $"Saved. {Config.VoiceAssignments.Count} speaker(s) keep a dedicated voice.";
+        status = $"Saved. {Config.VoiceAssignments.Count} dedicated voice(s), "
+               + $"{Config.AdapterAssignments.Count} adapter(s).";
     }
 }

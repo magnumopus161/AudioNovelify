@@ -57,9 +57,7 @@
         var pending = db.ScriptRows.Where(r => r.Status == "pending").ToList();
 
         var groups = pending
-            .GroupBy(r => Config.VoiceAssignments.TryGetValue(r.Speaker, out var v) && !string.IsNullOrWhiteSpace(v)
-                ? v
-                : Config.Voice)
+            .GroupBy(r => EffectiveVoice(r.Speaker))
             .ToList();
 
         total = pending.Count; done = 0; percent = 0;
@@ -76,6 +74,17 @@
 
         var speakers = string.Join(", ", groups.Select(g => $"{g.Key} ({g.Count()})"));
         status = $"Queued {groups.Count} voice group(s): {speakers}.";
+    }
+
+    private string EffectiveVoice(string speaker)
+    {
+        if (Config.AdapterAssignments.TryGetValue(speaker, out var adapter)
+            && !string.IsNullOrWhiteSpace(adapter))
+            return adapter;
+        if (Config.VoiceAssignments.TryGetValue(speaker, out var reference)
+            && !string.IsNullOrWhiteSpace(reference))
+            return reference;
+        return Config.Voice;
     }
 
     private void Merge() => status = "Merging runs from the Result page.";

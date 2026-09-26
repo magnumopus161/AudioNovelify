@@ -8,7 +8,12 @@ Publish command:
   dotnet publish src/AudioNovelify.Hybrid/ -f net10.0-windows10.0.19041.0 -c Release -o publish/
 Result: SUCCEED, AudioNovelify.Hybrid.exe + full unpackaged output.
 
-Automated tests: 44/44 PASS (Core 11, Gateway 14, Infra 2, UI 5, Hosting 12).
+Automated tests: 50/50 PASS (Core 11, Gateway 20, Infra 2, UI 5, Hosting 12).
+
+Plan 06 status: Tasks 1-7 complete. The app now launches, all 9 routes
+are reachable from a nav rail, the voice designer works, per-speaker
+voices and LoRA adapters reach the render path, and audio is playable.
+The sidecar still returns sine tones, so nothing is real speech yet.
 
 ## Smoke boot: PASSING
 

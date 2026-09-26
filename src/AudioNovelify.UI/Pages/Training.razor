@@ -1,41 +1,112 @@
 @page "/training"
 @using AudioNovelify.Gateway
+@implements IDisposable
 @inject LoraGateway Lora
 
 <h1>LoRA Training</h1>
 <label>Adapter <input @bind="adapter" /></label>
 <label>Dataset <input @bind="dataset" /></label>
 <label>Epochs <input @bind="epochs" type="number" /></label>
-<button @onclick="Start">Start training</button>
+<button @onclick="Start" disabled="@busy">@(busy ? "Training..." : "Start training")</button>
+<button @onclick="Cancel" disabled="@(!busy)">Cancel</button>
 <p>@status</p>
+@if (busy)
+{
+    <progress value="@_progress" max="1"></progress>
+}
 <ul>
 @foreach (var m in models) { <li>@m.Name (@m.AdapterId)</li> }
 </ul>
+
 @code {
     private string adapter = "", dataset = "", status = "";
     private int epochs = 25;
     private List<LoraModel> models = new();
-    private System.Threading.Timer? timer;
-
-    private async Task Start()
-    {
-        var jobId = await Lora.StartTrainAsync(new LoraTrainRequest(adapter, dataset, epochs, "5e-6", 32, 64));
-        status = $"Training {jobId}...";
-        timer = new System.Threading.Timer(async _ =>
-        {
-            var st = await Lora.GetStatusAsync(jobId);
-            status = $"{st.Status} {st.Progress:P0}";
-            if (st.Status is "done" or "error")
-            {
-                timer?.Dispose();
-                models = (await Lora.ListModelsAsync()).ToList();
-            }
-            await InvokeAsync(StateHasChanged);
-        }, null, 0, 2000);
-    }
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource? _cts;
+    private string? _jobId;
+    private double _progress;
+    private bool busy;
 
     protected override async Task OnInitializedAsync()
     {
-        models = (await Lora.ListModelsAsync()).ToList();
+        await RefreshModelsAsync();
+    }
+
+    private async Task RefreshModelsAsync()
+    {
+        try { models = (await Lora.ListModelsAsync()).ToList(); }
+        catch (Exception ex) { status = ex.Message; }
+    }
+
+    private async Task Start()
+    {
+        if (string.IsNullOrWhiteSpace(adapter) || string.IsNullOrWhiteSpace(dataset))
+        {
+            status = "Adapter and dataset are both required.";
+            return;
+        }
+
+        try
+        {
+            _jobId = await Lora.StartTrainAsync(
+                new LoraTrainRequest(adapter, dataset, epochs, "5e-6", 32, 64));
+        }
+        catch (Exception ex)
+        {
+            status = ex.Message;
+            return;
+        }
+
+        busy = true;
+        _progress = 0;
+        status = $"Training {_jobId}...";
+        _cts = new CancellationTokenSource();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        _ = PollAsync(_timer, _cts.Token);
+    }
+
+    private async Task PollAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var st = await Lora.GetStatusAsync(_jobId!, ct);
+                _progress = st.Progress;
+                if (st.Status is "done" or "error")
+                {
+                    status = st.Status == "done"
+                        ? "Training complete. Assign the adapter on the Voices page."
+                        : $"Training failed: {st.AdapterId ?? "unknown"}";
+                    busy = false;
+                    await RefreshModelsAsync();
+                    break;
+                }
+                status = $"{st.Status} {st.Progress:P0}";
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            status = ex.Message;
+            busy = false;
+        }
+    }
+
+    private void Cancel()
+    {
+        _cts?.Cancel();
+        busy = false;
+        status = "Stopped watching. The sidecar job may still be running.";
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _timer?.Dispose();
+        _timer = null;
     }
 }

@@ -6,6 +6,7 @@ using Xunit;
 
 namespace AudioNovelify.Gateway.Tests;
 
+[Collection(AppPathsCollection.Name)]
 public sealed class BatchRendererConcurrencyTests : IDisposable
 {
     private readonly string _temp =

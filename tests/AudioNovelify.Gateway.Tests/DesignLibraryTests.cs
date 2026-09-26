@@ -3,6 +3,7 @@ using Xunit;
 
 namespace AudioNovelify.Gateway.Tests;
 
+[Collection(AppPathsCollection.Name)]
 public sealed class DesignLibraryTests : IDisposable
 {
     private readonly string _temp =
