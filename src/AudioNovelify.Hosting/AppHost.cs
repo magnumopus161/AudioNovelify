@@ -15,6 +15,8 @@ public sealed class AppHost(
     private CancellationTokenSource _cts = new();
     private Task _loop = Task.CompletedTask;
 
+    public string? LastStartupError { get; private set; }
+
     public async Task StartAsync()
     {
         Directory.CreateDirectory(AppPaths.OverridableRoot);
@@ -23,7 +25,13 @@ public sealed class AppHost(
         await jobs.ResetStuckGeneratingAsync();
         sidecar.Start();
         if (!await sidecar.WaitForReadyAsync())
-            throw new InvalidOperationException("Sidecar did not become ready.");
+        {
+            LastStartupError = $"Sidecar did not become ready: {sidecar.LastError ?? "unknown reason"}";
+            File.AppendAllText(AppPaths.StartupLog, LastStartupError + "\n");
+            return;
+        }
+        LastStartupError = null;
+        File.AppendAllText(AppPaths.StartupLog, "Sidecar ready.\n");
         _loop = Task.Run(async () =>
         {
             await foreach (var job in queue.ReadAllAsync(_cts.Token))

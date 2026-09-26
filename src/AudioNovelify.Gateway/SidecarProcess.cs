@@ -11,13 +11,25 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
 
     public string HealthUrl { get; } = healthUrl;
 
+    public string? LastError { get; private set; }
+
     public void Start()
     {
-        _proc = Process.Start(new ProcessStartInfo(exe, args)
+        try
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        });
+            _proc = Process.Start(new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+            });
+            LastError = _proc is null ? "Process.Start returned null." : null;
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            throw;
+        }
     }
 
     public async Task<bool> WaitForReadyAsync(int tries = 30, CancellationToken ct = default)
@@ -28,9 +40,16 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
             {
                 using var res = await _http.GetAsync(HealthUrl, ct);
                 if (res.IsSuccessStatusCode)
+                {
+                    LastError = null;
                     return true;
+                }
+                LastError = $"Health probe returned {(int)res.StatusCode}.";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+            }
             await Task.Delay(1000, ct);
         }
         return false;
