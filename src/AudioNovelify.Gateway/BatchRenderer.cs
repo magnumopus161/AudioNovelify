@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AudioNovelify.Gateway;
 
-public sealed class BatchRenderer(TtsGateway tts, NovelDbContext db, string wavDir)
+public sealed class BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbContext> dbFactory)
 {
     public static IReadOnlyList<IReadOnlyList<int>> SubBatch(int[] lens, int minSize, double ratio)
     {
@@ -30,41 +30,74 @@ public sealed class BatchRenderer(TtsGateway tts, NovelDbContext db, string wavD
 
     public async Task RenderPendingAsync(RenderJob job, IRenderProgress progress, int maxWorkers = 4, CancellationToken ct = default)
     {
-        var rows = await db.ScriptRows.Where(r => job.ChunkIds.Contains(r.Id)).ToListAsync(ct);
-        var order = rows.OrderBy(r => r.Text.Length).Select(r => r.Id).ToArray();
-        var lens = rows.OrderBy(r => r.Text.Length).Select(r => r.Text.Length).ToArray();
+        Directory.CreateDirectory(AppPaths.WavDir);
+
+        List<ScriptRow> snapshot;
+        await using (var read = await dbFactory.CreateDbContextAsync(ct))
+            snapshot = await read.ScriptRows
+                .Where(r => job.ChunkIds.Contains(r.Id))
+                .ToListAsync(ct);
+
+        var byLength = snapshot.OrderBy(r => r.Text.Length).ToList();
+        var order = byLength.Select(r => r.Id).ToArray();
+        var lens = byLength.Select(r => r.Text.Length).ToArray();
+
         var done = 0;
         using var gate = new SemaphoreSlim(maxWorkers);
         var tasks = new List<Task>();
+
         foreach (var group in SubBatch(lens, minSize: 4, ratio: 5.0))
         {
             foreach (var pos in group)
             {
-                var row = rows.First(r => r.Id == order[pos]);
+                var src = byLength[pos];
+                var id = src.Id;
                 await gate.WaitAsync(ct);
                 tasks.Add(Task.Run(async () =>
                 {
+                    string status;
                     try
                     {
-                        row.Status = "generating";
-                        await db.SaveChangesAsync(ct);
+                        await MarkAsync(id, "generating");
                         var wav = await tts.SpeakAsync(
-                            new Core.ScriptChunk(row.Id, row.Speaker, row.Text, row.Emotion, row.Intensity, row.Instruct, row.Status, row.PauseAfterMs),
+                            new Core.ScriptChunk(id, src.Speaker, src.Text, src.Emotion,
+                                src.Intensity, src.Instruct, "generating", src.PauseAfterMs),
                             job.Options, ct);
-                        await File.WriteAllBytesAsync(Path.Combine(wavDir, $"chunk_{row.Id:D4}.wav"), wav, ct);
-                        row.Status = "done";
+                        await File.WriteAllBytesAsync(
+                            Path.Combine(AppPaths.WavDir, $"chunk_{id:D4}.wav"), wav, ct);
+                        status = "done";
                     }
-                    catch
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
-                        row.Status = "error";
+                        status = "pending";
                     }
-                    await db.SaveChangesAsync(ct);
-                    Interlocked.Increment(ref done);
-                    progress.Report(row.Id, row.Status, done, rows.Count);
-                    gate.Release();
+                    catch (Exception)
+                    {
+                        status = "error";
+                    }
+
+                    try
+                    {
+                        await MarkAsync(id, status);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+
+                    progress.Report(id, status, Interlocked.Increment(ref done), snapshot.Count);
                 }, ct));
             }
         }
         await Task.WhenAll(tasks);
+    }
+
+    private async Task MarkAsync(int id, string status)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == id);
+        if (row is null) return;
+        row.Status = status;
+        await db.SaveChangesAsync();
     }
 }

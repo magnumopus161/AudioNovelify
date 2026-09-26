@@ -37,10 +37,7 @@ public static class ServiceRegistration
         services.AddSingleton<UiProgress>();
         services.AddSingleton<IRenderProgress>(sp => sp.GetRequiredService<UiProgress>());
         services.AddSingleton<JobStore>();
-        services.AddSingleton(sp => new BatchRenderer(
-            sp.GetRequiredService<TtsGateway>(),
-            sp.GetRequiredService<NovelDbContext>(),
-            AppPaths.WavDir));
+        services.AddSingleton<BatchRenderer>();
         services.AddSingleton<AppHost>();
         return services;
     }
