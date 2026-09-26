@@ -1,5 +1,6 @@
 @page "/dataset"
 @using AudioNovelify.Gateway
+@using AudioNovelify.UI.Components
 @inject TtsGateway Tts
 
 <h1>Dataset Builder</h1>
@@ -12,7 +13,22 @@
 <button @onclick="PreviewAll">Preview all</button>
 <p>@status</p>
 <ul>
-@foreach (var r in rows) { <li>[@r.Emotion] @r.Text @(r.AudioFile is null ? "(no audio)" : "(audio ok)")</li> }
+@for (var i = 0; i < rows.Count; i++)
+{
+    var index = i;
+    var row = rows[index];
+    <li>
+        [@row.Emotion] @row.Text
+        @if (row.AudioFile is null)
+        {
+            <span>(no audio)</span>
+        }
+        else
+        {
+            <AudioPlayer Loader="@(() => LoadSample(index))" Label="Play" />
+        }
+    </li>
+}
 </ul>
 @code {
     private DatasetProjectStore Store => new(Path.Combine(
@@ -37,5 +53,11 @@
     private void Refresh()
     {
         try { rows = Store.Load(projectName).Rows; } catch { rows = new(); }
+    }
+
+    private Task<byte[]?> LoadSample(int index)
+    {
+        var path = Store.SamplePath(projectName, index);
+        return Task.FromResult(File.Exists(path) ? File.ReadAllBytes(path) : null);
     }
 }

@@ -1,0 +1,100 @@
+@page "/"
+@using AudioNovelify.Gateway
+@using AudioNovelify.Hosting
+@using AudioNovelify.Infrastructure
+@using Microsoft.EntityFrameworkCore
+@inject AppHost Host
+@inject SidecarProcess Sidecar
+@inject IDbContextFactory<NovelDbContext> DbFactory
+@implements IDisposable
+
+<h1>AudioNovelify</h1>
+
+<section>
+    <h2>Sidecar</h2>
+    @if (Host.LastStartupError is not null)
+    {
+        <p class="status-error">@Host.LastStartupError</p>
+    }
+    else if (Sidecar.IsRunning)
+    {
+        <p>Running. @Sidecar.HealthUrl</p>
+    }
+    else
+    {
+        <p>Not running. Start it with: <code>python engine/shim.py</code></p>
+    }
+    @if (Sidecar.LastError is not null)
+    {
+        <p class="status-error">@Sidecar.LastError</p>
+    }
+</section>
+
+<section>
+    <h2>Script</h2>
+    @if (_total == 0)
+    {
+        <p>No chunks yet.</p>
+    }
+    else
+    {
+        <p>@_total chunk(s): @_pending pending, @_generating generating, @_done done, @_error error.</p>
+    }
+</section>
+
+<section>
+    <h2>Pipeline</h2>
+    <ol>
+        <li><a href="/script">Script</a> - paste a book, annotate, review</li>
+        <li><a href="/voices">Voices</a> - cast a voice per speaker</li>
+        <li><a href="/designer">Designer</a> - design a voice from scratch</li>
+        <li><a href="/editor">Editor</a> - render pending chunks</li>
+        <li><a href="/result">Result</a> - merge and export</li>
+    </ol>
+    <h2>Training</h2>
+    <ol start="6">
+        <li><a href="/dataset">Dataset</a> - author a LoRA dataset</li>
+        <li><a href="/training">Training</a> - train and assign an adapter</li>
+    </ol>
+    <h2>Setup</h2>
+    <ol start="8">
+        <li><a href="/setup">Setup</a> - LLM endpoint, prompts, voices</li>
+    </ol>
+</section>
+
+@code {
+    private int _total, _pending, _generating, _done, _error;
+    private PeriodicTimer? _timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Refresh();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        _ = PollAsync(_timer);
+    }
+
+    private async Task PollAsync(PeriodicTimer timer)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync())
+            {
+                await Refresh();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task Refresh()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _total = await db.ScriptRows.CountAsync();
+        _pending = await db.ScriptRows.CountAsync(r => r.Status == "pending");
+        _generating = await db.ScriptRows.CountAsync(r => r.Status == "generating");
+        _done = await db.ScriptRows.CountAsync(r => r.Status == "done");
+        _error = await db.ScriptRows.CountAsync(r => r.Status == "error");
+    }
+
+    public void Dispose() { _timer?.Dispose(); _timer = null; }
+}

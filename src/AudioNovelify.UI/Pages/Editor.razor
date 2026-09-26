@@ -1,6 +1,7 @@
 @page "/editor"
 @using AudioNovelify.Gateway
 @using AudioNovelify.Infrastructure
+@using AudioNovelify.UI.Components
 @using AudioNovelify.UI.ViewModels
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<NovelDbContext> DbFactory
@@ -17,7 +18,11 @@
 <table>
 @foreach (var r in rows)
 {
-    <tr><td>@EditorViewModel.DisplayLine(r)</td><td>@EditorViewModel.StatusText(r.Status)</td></tr>
+    <tr>
+        <td>@EditorViewModel.DisplayLine(r)</td>
+        <td>@EditorViewModel.StatusText(r.Status)</td>
+        <td><AudioPlayer Loader="@(() => LoadWav(r.Id))" Label="Play" /></td>
+    </tr>
 }
 </table>
 @code {
@@ -74,6 +79,12 @@
     }
 
     private void Merge() => status = "Merging runs from the Result page.";
+
+    private static Task<byte[]?> LoadWav(int id)
+    {
+        var path = Path.Combine(AppPaths.WavDir, $"chunk_{id:D4}.wav");
+        return Task.FromResult(File.Exists(path) ? File.ReadAllBytes(path) : null);
+    }
 
     public void Dispose()
     {

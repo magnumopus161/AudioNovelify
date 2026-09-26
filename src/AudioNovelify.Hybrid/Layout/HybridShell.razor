@@ -5,6 +5,21 @@
         <span aria-hidden="true">AN</span>
     </Icon>
     <ChildContent>
-        <AppRouter />
+        <div class="shell">
+            <nav class="shell-nav">
+                <NavLink href="/" Match="NavLinkMatch.All">Home</NavLink>
+                <NavLink href="/script">Script</NavLink>
+                <NavLink href="/voices">Voices</NavLink>
+                <NavLink href="/designer">Designer</NavLink>
+                <NavLink href="/editor">Editor</NavLink>
+                <NavLink href="/result">Result</NavLink>
+                <NavLink href="/dataset">Dataset</NavLink>
+                <NavLink href="/training">Training</NavLink>
+                <NavLink href="/setup">Setup</NavLink>
+            </nav>
+            <main class="shell-main">
+                <AppRouter />
+            </main>
+        </div>
     </ChildContent>
 </HybridWindowFrame>
