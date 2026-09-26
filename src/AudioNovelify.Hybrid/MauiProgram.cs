@@ -52,6 +52,8 @@ public static class MauiProgram
             "http://127.0.0.1:4200/health"));
         builder.Services.AddSingleton<RenderQueue>();
         builder.Services.AddSingleton<UiProgress>();
+        builder.Services.AddSingleton<IRenderProgress>(sp => sp.GetRequiredService<UiProgress>());
+        builder.Services.AddSingleton<JobStore>();
         builder.Services.AddSingleton(sp => new TtsGateway(
             sp.GetRequiredService<HttpClient>(), "http://127.0.0.1:4200"));
         builder.Services.AddSingleton(sp => new BatchRenderer(

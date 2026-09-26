@@ -9,6 +9,7 @@ public sealed class AppHost(
     RenderQueue queue,
     BatchRenderer renderer,
     JobStore jobs,
+    NovelDbContext db,
     UiProgress progress) : IAsyncDisposable
 {
     private CancellationTokenSource _cts = new();
@@ -21,6 +22,7 @@ public sealed class AppHost(
             "AudioNovelify");
         Directory.CreateDirectory(dir);
         File.AppendAllText(Path.Combine(dir, "startup.log"), "App started.\n");
+        await db.Database.EnsureCreatedAsync();
         await jobs.ResetStuckGeneratingAsync();
         sidecar.Start();
         if (!await sidecar.WaitForReadyAsync())
