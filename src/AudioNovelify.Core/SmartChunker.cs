@@ -11,7 +11,7 @@ public static class SmartChunker
             if (acc is not null && acc.Speaker == line.Speaker
                 && (acc.Text.Length + line.Text.Length) <= maxChars)
             {
-                acc = acc with { Text = acc.Text + line.Text };
+                acc = acc with { Text = acc.Text.TrimEnd() + " " + line.Text.TrimStart() };
             }
             else
             {

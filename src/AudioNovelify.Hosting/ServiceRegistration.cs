@@ -21,7 +21,8 @@ public static class ServiceRegistration
             sp.GetRequiredService<HttpClient>(), config.LlmBaseUrl, config.LlmApiKey, config.LlmModel,
             config.AnnotateSystemPrompt, config.AnnotateUserPrompt));
         services.AddSingleton(sp => new LlmScriptReviewer(
-            sp.GetRequiredService<HttpClient>(), config.LlmBaseUrl, config.LlmApiKey, config.LlmModel));
+            sp.GetRequiredService<HttpClient>(), config.LlmBaseUrl, config.LlmApiKey, config.LlmModel,
+            config.ReviewSystemPrompt));
         services.AddSingleton(sp => new PersonaService(
             sp.GetRequiredService<HttpClient>(), config.LlmBaseUrl, config.LlmApiKey, config.LlmModel));
         services.AddSingleton(sp => new LoraGateway(

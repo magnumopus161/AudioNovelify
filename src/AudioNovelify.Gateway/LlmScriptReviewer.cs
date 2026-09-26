@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace AudioNovelify.Gateway;
 
-public sealed class LlmScriptReviewer(HttpClient http, string baseUrl, string apiKey, string model)
+public sealed class LlmScriptReviewer(
+    HttpClient http, string baseUrl, string apiKey, string model, string systemPrompt)
 {
     public async Task<IReadOnlyList<ScriptChunk>> ReviewAsync(IReadOnlyList<ScriptChunk> chunks, CancellationToken ct = default)
     {
@@ -15,7 +16,7 @@ public sealed class LlmScriptReviewer(HttpClient http, string baseUrl, string ap
             model,
             messages = new object[]
             {
-                new { role = "system", content = "Fix emotion labels to match each line's dialogue act. Reply with a JSON array of {id,emotion,intensity,instruct} only." },
+                new                 { role = "system", content = systemPrompt },
                 new { role = "user", content = payload },
             },
             temperature = 0.3,

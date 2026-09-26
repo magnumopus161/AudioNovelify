@@ -53,10 +53,14 @@
 
     private async Task Save()
     {
-        Config.Voice = voiceEdits.Values.FirstOrDefault() ?? "Ryan";
+        foreach (var (speaker, voice) in voiceEdits)
+            if (!string.IsNullOrWhiteSpace(voice))
+                Config.VoiceAssignments[speaker] = voice.Trim();
+
+        Config.Voice = voiceEdits.Values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "Ryan";
         Config.Aliases = aliasEdits.Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
             .ToDictionary(kv => kv.Key, kv => kv.Value.Trim());
         await Config.SaveAsync();
-        status = "Saved.";
+        status = $"Saved. {Config.VoiceAssignments.Count} speaker(s) keep a dedicated voice.";
     }
 }

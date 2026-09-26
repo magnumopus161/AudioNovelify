@@ -19,4 +19,29 @@ public sealed class ChunkerTests
         Assert.Equal("Hello. World.", grouped[0].Text);
         Assert.Equal("ELENA", grouped[1].Speaker);
     }
+
+    [Fact]
+    public void GroupLines_joins_with_exactly_one_space()
+    {
+        var lines = new[]
+        {
+            new ScriptChunk(0, "NARRATOR", "Hello", "neutral", 0.2, "Calm.", "pending"),
+            new ScriptChunk(1, "NARRATOR", "World", "neutral", 0.2, "Calm.", "pending"),
+        };
+        var grouped = SmartChunker.GroupLines(lines, maxChars: 500);
+        Assert.Single(grouped);
+        Assert.Equal("Hello World", grouped[0].Text);
+    }
+
+    [Fact]
+    public void GroupLines_splits_when_cap_exceeded()
+    {
+        var lines = new[]
+        {
+            new ScriptChunk(0, "NARRATOR", new string('a', 300), "neutral", 0.2, "Calm.", "pending"),
+            new ScriptChunk(1, "NARRATOR", new string('b', 300), "neutral", 0.2, "Calm.", "pending"),
+        };
+        var grouped = SmartChunker.GroupLines(lines, maxChars: 500);
+        Assert.Equal(2, grouped.Count);
+    }
 }

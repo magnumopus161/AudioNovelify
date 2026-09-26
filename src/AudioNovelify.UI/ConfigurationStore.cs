@@ -4,7 +4,7 @@ namespace AudioNovelify.UI;
 
 public sealed class ConfigurationStore
 {
-    private readonly string _path = Path.Combine(
+    public string Path { get; set; } = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "AudioNovelify", "config.json");
 
@@ -14,22 +14,23 @@ public sealed class ConfigurationStore
     public string Voice { get; set; } = "Ryan";
     public Dictionary<string, string> Aliases { get; set; } = new();
     public Dictionary<string, string> VoiceAssignments { get; set; } = new();
+    public Dictionary<string, string> AdapterAssignments { get; set; } = new();
     public string AnnotatePromptPath { get; set; } = "";
     public string ReviewPromptPath { get; set; } = "";
 
     public Task SaveAsync()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
         var json = System.Text.Json.JsonSerializer.Serialize(this);
-        return File.WriteAllTextAsync(_path, json);
+        return File.WriteAllTextAsync(Path, json);
     }
 
     public void Load()
     {
-        if (!File.Exists(_path)) return;
+        if (!File.Exists(Path)) return;
         try
         {
-            var loaded = System.Text.Json.JsonSerializer.Deserialize<ConfigurationStore>(File.ReadAllText(_path));
+            var loaded = System.Text.Json.JsonSerializer.Deserialize<ConfigurationStore>(File.ReadAllText(Path));
             if (loaded is null) return;
             LlmBaseUrl = loaded.LlmBaseUrl;
             LlmApiKey = loaded.LlmApiKey;
@@ -37,6 +38,7 @@ public sealed class ConfigurationStore
             Voice = loaded.Voice;
             Aliases = loaded.Aliases;
             VoiceAssignments = loaded.VoiceAssignments;
+            AdapterAssignments = loaded.AdapterAssignments;
             AnnotatePromptPath = loaded.AnnotatePromptPath;
             ReviewPromptPath = loaded.ReviewPromptPath;
         }
@@ -52,6 +54,6 @@ public sealed class ConfigurationStore
             LlmBaseUrl, LlmApiKey, LlmModel,
             annotate.System, annotate.User, review.System,
             sidecarBaseUrl, sidecarPythonExe, AppConfig.ResolveScriptPath(""),
-            Aliases, VoiceAssignments, new Dictionary<string, string>(), Voice);
+            Aliases, VoiceAssignments, AdapterAssignments, Voice);
     }
 }
