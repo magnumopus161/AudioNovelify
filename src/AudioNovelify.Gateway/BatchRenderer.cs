@@ -50,9 +50,17 @@ public sealed class BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbConte
         {
             foreach (var pos in group)
             {
+                if (ct.IsCancellationRequested) break;
                 var src = byLength[pos];
                 var id = src.Id;
-                await gate.WaitAsync(ct);
+
+                bool acquired;
+                try { await gate.WaitAsync(ct); acquired = true; }
+                catch (OperationCanceledException) { break; }
+                if (!acquired) break;
+
+                // ct is deliberately not passed to Task.Run: a task cancelled
+                // before it starts would never run its finally, leaking the gate.
                 tasks.Add(Task.Run(async () =>
                 {
                     string status;
@@ -76,17 +84,11 @@ public sealed class BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbConte
                         status = "error";
                     }
 
-                    try
-                    {
-                        await MarkAsync(id, status);
-                    }
-                    finally
-                    {
-                        gate.Release();
-                    }
+                    try { await MarkAsync(id, status); }
+                    finally { gate.Release(); }
 
                     progress.Report(id, status, Interlocked.Increment(ref done), snapshot.Count);
-                }, ct));
+                }));
             }
         }
         await Task.WhenAll(tasks);

@@ -39,6 +39,18 @@ public sealed class BatchRendererConcurrencyTests : IDisposable
         }
     }
 
+    private sealed class BlockingHandler : HttpMessageHandler
+    {
+        public int Calls;
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage req, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Calls);
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
     private sealed class SilentProgress : IRenderProgress
     {
         public int Reports;
@@ -117,5 +129,47 @@ public sealed class BatchRendererConcurrencyTests : IDisposable
         await renderer.RenderPendingAsync(job, progress, maxWorkers: 2);
 
         Assert.Equal(16, progress.Reports);
+    }
+
+    [Fact]
+    public async Task Cancellation_settles_every_worker_instead_of_orphaning_them()
+    {
+        const int n = 12;
+        var path = Path.Combine(AppPaths.OverridableRoot, "render.db");
+        Seed(n);
+        var options = new DbContextOptionsBuilder<NovelDbContext>()
+            .UseSqlite($"Data Source={path}").Options;
+        IDbContextFactory<NovelDbContext> factory = new PooledFactory(options);
+
+        var blocking = new TtsGateway(
+            new HttpClient(new BlockingHandler()), "http://127.0.0.1:4200");
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(TimeSpan.FromMilliseconds(200));
+
+        // Graceful: cancelling must not surface as an unhandled OCE, because
+        // the scheduler is what gets abandoned when the token trips mid-loop.
+        await new BatchRenderer(blocking, factory).RenderPendingAsync(
+            new RenderJob(Enumerable.Range(1, n).ToArray(),
+                new TtsOptions("local", "auto", "English", "Ryan", null)),
+            new SilentProgress(), maxWorkers: 4, ct: cts.Token);
+
+        await Task.Delay(300);
+
+        using (var db = new NovelDbContext(options))
+        {
+            var rows = db.ScriptRows.ToList();
+            Assert.DoesNotContain(rows, r => r.Status == "generating");
+        }
+
+        // A later render on the same rows must still reach a terminal state.
+        var progress = new SilentProgress();
+        var tts = new TtsGateway(new HttpClient(new WavHandler()), "http://127.0.0.1:4200");
+        await new BatchRenderer(tts, factory).RenderPendingAsync(
+            new RenderJob(Enumerable.Range(1, n).ToArray(),
+                new TtsOptions("local", "auto", "English", "Ryan", null)),
+            progress, maxWorkers: 4);
+
+        using (var db = new NovelDbContext(options))
+            Assert.All(db.ScriptRows.ToList(), r => Assert.Equal("done", r.Status));
     }
 }

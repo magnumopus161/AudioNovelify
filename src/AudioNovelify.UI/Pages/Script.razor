@@ -39,6 +39,16 @@
                 Intensity = c.Intensity, Instruct = c.Instruct, Status = "pending",
             });
         await db.SaveChangesAsync();
+
+        foreach (var stale in Directory.Exists(AppPaths.WavDir)
+                     ? Directory.GetFiles(AppPaths.WavDir, "chunk_*.wav")
+                     : Array.Empty<string>())
+        {
+            if (int.TryParse(Path.GetFileName(stale).AsSpan(6, 4), out var idx)
+                && idx > resolved.Count)
+                File.Delete(stale);
+        }
+
         rows = resolved.Select((c, i) => new ScriptRow
         {
             Id = i + 1, Speaker = c.Speaker, Text = c.Text, Emotion = c.Emotion,

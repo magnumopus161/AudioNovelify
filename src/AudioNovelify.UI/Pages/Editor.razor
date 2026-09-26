@@ -11,7 +11,7 @@
 @implements IDisposable
 
 <h1>Editor</h1>
-<button @onclick="RenderPending">Render Pending</button>
+<button @onclick="RenderPending" disabled="@busy">@(busy ? "Rendering..." : "Render Pending")</button>
 <button @onclick="Merge">Merge All</button>
 <p>@status</p>
 <p>Progress: @percent% (@done/@total)</p>
@@ -27,7 +27,9 @@
 </table>
 @code {
     private List<ScriptRow> rows = new();
+    private readonly HashSet<int> _queued = new();
     private int done, total, percent;
+    private bool busy;
     private string status = "";
 
     protected override void OnInitialized()
@@ -47,14 +49,23 @@
     {
         done = d; total = t;
         percent = ProgressAggregator.Percent(d, t);
+        if (t > 0 && d >= t)
+            busy = false;
         Refresh();
         InvokeAsync(StateHasChanged);
     }
 
     private void RenderPending()
     {
+        if (busy)
+        {
+            status = "A render is already in flight.";
+            return;
+        }
+
         using var db = DbFactory.CreateDbContext();
-        var pending = db.ScriptRows.Where(r => r.Status == "pending").ToList();
+        var pending = db.ScriptRows.Where(r => r.Status == "pending")
+            .Where(r => !_queued.Contains(r.Id)).ToList();
 
         var groups = pending
             .GroupBy(r => EffectiveVoice(r.Speaker))
@@ -63,15 +74,21 @@
         total = pending.Count; done = 0; percent = 0;
         if (groups.Count == 0)
         {
-            status = "No pending chunks.";
+            status = _queued.Count > 0
+                ? "Pending chunks are already queued for render."
+                : "No pending chunks.";
             return;
         }
 
         foreach (var g in groups)
+        {
+            _queued.UnionWith(g.Select(r => r.Id));
             Queue.Enqueue(new RenderJob(
                 g.Select(r => r.Id).ToList(),
                 new TtsOptions("local", "auto", "English", g.Key, null)));
+        }
 
+        busy = true;
         var speakers = string.Join(", ", groups.Select(g => $"{g.Key} ({g.Count()})"));
         status = $"Queued {groups.Count} voice group(s): {speakers}.";
     }

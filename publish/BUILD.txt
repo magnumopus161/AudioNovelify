@@ -8,7 +8,7 @@ Publish command:
   dotnet publish src/AudioNovelify.Hybrid/ -f net10.0-windows10.0.19041.0 -c Release -o publish/
 Result: SUCCEED, AudioNovelify.Hybrid.exe + full unpackaged output.
 
-Automated tests: 50/50 PASS (Core 11, Gateway 20, Infra 2, UI 5, Hosting 12).
+Automated tests: 51/51 PASS (Core 11, Gateway 21, Infra 2, UI 5, Hosting 12).
 
 Plan 06 status: Tasks 1-7 complete. The app now launches, all 9 routes
 are reachable from a nav rail, the voice designer works, per-speaker
@@ -88,11 +88,57 @@ Verified on every run below:
 
 ## Known remaining gaps
 
-- No navigation: the app opens on "Page not found." because no route is
-  mapped to "/". All 8 pages are unreachable. Tracked in Plan 06 Task 5.
 - engine/shim.py returns 330/440 Hz sine tones. The sidecar performs no
   real inference. Tracked in Plan 07.
 - engine/shim.py and MauiProgram locate python and the sidecar script at
   runtime now, but the python interpreter must have fastapi and uvicorn
   available. The system python on this machine does not; ALEXANDRIA_ROOT
   and AUDIOMANUALIZE_SHIM override the defaults.
+
+## Corrections to earlier revisions of this file
+
+An earlier revision still listed, under "Known remaining gaps":
+
+    - No navigation: the app opens on "Page not found." because no route
+      is mapped to "/". All 8 pages are unreachable. Tracked in Plan 06
+      Task 5.
+
+That bullet was stale and contradicted the Plan 06 status section above.
+It described the state before Task 5 landed. The nav rail and the "/"
+route now exist, all 9 routes are reachable, and the app opens on Home
+with a live chunk-status summary. Treat it as resolved.
+
+## Final review round
+
+A whole-branch review after the smoke pass raised 3 Critical and 6
+Important findings. All were fixed before this revision:
+
+- BatchRenderer abandoned its worker tasks when the render token tripped
+  mid-loop, leaking the semaphore and killing the render loop silently.
+  The scheduler now breaks out and still awaits every started worker, and
+  the token is deliberately not handed to Task.Run. Covered by
+  Cancellation_settles_every_worker_instead_of_orphaning_them.
+- A scoped NovelDbContext shim was registered over the factory, so
+  singleton services shared one non-thread-safe context. The shim is gone,
+  Result.razor now uses IDbContextFactory like every other page, and the
+  DI test runs with ValidateScopes and ValidateOnBuild.
+- engine/shim.py was never copied to the output directory, so the shipped
+  app had a dead sidecar path. It is now an explicit None item with
+  CopyToOutputDirectory.
+- Re-annotating a script left stale chunk wavs behind, which the next
+  merge then concatenated into the export.
+- The sidecar redirected stderr but never read it, so a chatty child could
+  block forever once the pipe buffer filled.
+- SQLite had no busy timeout, so 4 concurrent render workers could fail
+  with SQLITE_BUSY.
+- Double-clicking Render Pending enqueued the same chunks twice and had
+  two workers writing the same wav.
+- The Home poll loop swallowed failures with no user-visible error.
+- ConfigurationStore serialized its own file path into config.json.
+- SmartChunker measured the cap against pre-trim lengths, so merged text
+  could exceed maxChars by the join space.
+- Voices.razor base64-encoded a reference clip during render; it now uses
+  the AudioPlayer component, which loads on demand.
+- App.OnStart returned silently when AppHost was missing, and its error
+  path could itself throw if the log directory did not exist.
+

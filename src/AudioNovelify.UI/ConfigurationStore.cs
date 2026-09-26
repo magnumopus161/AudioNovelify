@@ -4,9 +4,8 @@ namespace AudioNovelify.UI;
 
 public sealed class ConfigurationStore
 {
-    public string Path { get; set; } = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "AudioNovelify", "config.json");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Path { get; set; } = AppPaths.ConfigPath;
 
     public string LlmBaseUrl { get; set; } = "http://localhost:1234/v1";
     public string LlmApiKey { get; set; } = "local";

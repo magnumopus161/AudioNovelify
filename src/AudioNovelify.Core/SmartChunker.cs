@@ -8,10 +8,12 @@ public static class SmartChunker
         ScriptChunk? acc = null;
         foreach (var line in lines)
         {
-            if (acc is not null && acc.Speaker == line.Speaker
-                && (acc.Text.Length + line.Text.Length) <= maxChars)
+            var merged = acc is not null && acc.Speaker == line.Speaker
+                ? acc.Text.TrimEnd() + " " + line.Text.TrimStart()
+                : null;
+            if (acc is not null && merged is not null && merged.Length <= maxChars)
             {
-                acc = acc with { Text = acc.Text.TrimEnd() + " " + line.Text.TrimStart() };
+                acc = acc with { Text = merged };
             }
             else
             {

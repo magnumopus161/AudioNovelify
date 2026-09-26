@@ -22,7 +22,12 @@ public sealed class ServiceRegistrationTests : IDisposable
         new Dictionary<string, string>(), "Ryan");
 
     private ServiceProvider Build() =>
-        new ServiceCollection().AddAudioNovelifyServices(Cfg()).BuildServiceProvider();
+        new ServiceCollection().AddAudioNovelifyServices(Cfg())
+            .BuildServiceProvider(new ServiceProviderOptions
+            {
+                ValidateScopes = true,
+                ValidateOnBuild = true,
+            });
 
     [Fact]
     public async Task Every_registered_service_resolves()

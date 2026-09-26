@@ -40,6 +40,10 @@
     {
         <p>@_total chunk(s): @_pending pending, @_generating generating, @_done done, @_error error.</p>
     }
+    @if (_pollError is not null)
+    {
+        <p class="status-error">Could not read script status: @_pollError</p>
+    }
 </section>
 
 <section>
@@ -64,6 +68,7 @@
 
 @code {
     private int _total, _pending, _generating, _done, _error;
+    private string? _pollError;
     private PeriodicTimer? _timer;
 
     protected override async Task OnInitializedAsync()
@@ -88,12 +93,20 @@
 
     private async Task Refresh()
     {
-        await using var db = await DbFactory.CreateDbContextAsync();
-        _total = await db.ScriptRows.CountAsync();
-        _pending = await db.ScriptRows.CountAsync(r => r.Status == "pending");
-        _generating = await db.ScriptRows.CountAsync(r => r.Status == "generating");
-        _done = await db.ScriptRows.CountAsync(r => r.Status == "done");
-        _error = await db.ScriptRows.CountAsync(r => r.Status == "error");
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            _total = await db.ScriptRows.CountAsync();
+            _pending = await db.ScriptRows.CountAsync(r => r.Status == "pending");
+            _generating = await db.ScriptRows.CountAsync(r => r.Status == "generating");
+            _done = await db.ScriptRows.CountAsync(r => r.Status == "done");
+            _error = await db.ScriptRows.CountAsync(r => r.Status == "error");
+            _pollError = null;
+        }
+        catch (Exception ex)
+        {
+            _pollError = ex.Message;
+        }
     }
 
     public void Dispose() { _timer?.Dispose(); _timer = null; }

@@ -11,9 +11,10 @@ public static class ServiceRegistration
     public static IServiceCollection AddAudioNovelifyServices(
         this IServiceCollection services, AppConfig config)
     {
-        services.AddDbContextFactory<NovelDbContext>(o => o.UseSqlite($"Data Source={AppPaths.DbPath}"));
-        services.AddScoped<NovelDbContext>(sp =>
-            sp.GetRequiredService<IDbContextFactory<NovelDbContext>>().CreateDbContext());
+        // A bare connection string with no busy timeout makes concurrent
+        // read/write from 4 render workers fail with SQLITE_BUSY.
+        services.AddDbContextFactory<NovelDbContext>(o =>
+            o.UseSqlite($"Data Source={AppPaths.DbPath};Default Timeout=30"));
         services.AddSingleton(new HttpClient());
         services.AddSingleton(config);
 

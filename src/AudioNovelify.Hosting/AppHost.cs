@@ -1,6 +1,7 @@
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
+using Microsoft.EntityFrameworkCore;
 
 namespace AudioNovelify.Hosting;
 
@@ -9,7 +10,7 @@ public sealed class AppHost(
     RenderQueue queue,
     BatchRenderer renderer,
     JobStore jobs,
-    NovelDbContext db,
+    IDbContextFactory<NovelDbContext> dbFactory,
     UiProgress progress) : IAsyncDisposable
 {
     private CancellationTokenSource _cts = new();
@@ -21,7 +22,8 @@ public sealed class AppHost(
     {
         Directory.CreateDirectory(AppPaths.OverridableRoot);
         File.AppendAllText(AppPaths.StartupLog, "App started.\n");
-        await db.Database.EnsureCreatedAsync();
+        await using (var db = await dbFactory.CreateDbContextAsync())
+            await db.Database.EnsureCreatedAsync();
         await jobs.ResetStuckGeneratingAsync();
         sidecar.Start();
         if (!await sidecar.WaitForReadyAsync())
