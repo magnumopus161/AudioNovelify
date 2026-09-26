@@ -1,13 +1,15 @@
 """AudioNovelify sidecar shim. Delegates to alexandria app/ engine.
 
 Run from the alexandria checkout root:
-    python C:\\Users\\nguye\\Desktop\\AudioNovelify\\engine\\shim.py
+    python C:\Users\nguye\Desktop\AudioNovelify\engine\shim.py
 Requires the alexandria python env (torch, qwen-tts, fastapi, uvicorn).
+Override the checkout with ALEXANDRIA_ROOT.
 """
 import os
 import sys
 
-ALEXANDRIA_ROOT = r"C:\\Users\\nguye\\Desktop\\alexandria-audiobook"
+ALEXANDRIA_ROOT = os.environ.get(
+    "ALEXANDRIA_ROOT", r"C:\Users\nguye\Desktop\alexandria-audiobook")
 sys.path.insert(0, os.path.join(ALEXANDRIA_ROOT, "app"))
 
 from fastapi import FastAPI

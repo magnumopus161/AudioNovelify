@@ -1,5 +1,7 @@
 @using AudioNovelify.UI
-<Router AppAssembly="@typeof(UiMarker).Assembly">
+@using AudioNovelify.Hybrid.Layout
+<Router AppAssembly="@typeof(UiMarker).Assembly"
+        AdditionalAssemblies="@(new[] { typeof(AppRouter).Assembly })">
     <Found Context="routeData">
         <RouteView RouteData="@routeData" />
     </Found>

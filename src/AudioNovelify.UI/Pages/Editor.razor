@@ -1,26 +1,36 @@
 @page "/editor"
 @using AudioNovelify.Gateway
 @using AudioNovelify.Infrastructure
+@using AudioNovelify.UI.Components
 @using AudioNovelify.UI.ViewModels
-@inject NovelDbContext Db
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<NovelDbContext> DbFactory
 @inject RenderQueue Queue
 @inject IRenderProgress Progress
 @inject ConfigurationStore Config
 @implements IDisposable
 
 <h1>Editor</h1>
-<button @onclick="RenderPending">Render Pending</button>
+<button @onclick="RenderPending" disabled="@busy">@(busy ? "Rendering..." : "Render Pending")</button>
 <button @onclick="Merge">Merge All</button>
+<p>@status</p>
 <p>Progress: @percent% (@done/@total)</p>
 <table>
 @foreach (var r in rows)
 {
-    <tr><td>@EditorViewModel.DisplayLine(r)</td><td>@EditorViewModel.StatusText(r.Status)</td></tr>
+    <tr>
+        <td>@EditorViewModel.DisplayLine(r)</td>
+        <td>@EditorViewModel.StatusText(r.Status)</td>
+        <td><AudioPlayer Loader="@(() => LoadWav(r.Id))" Label="Play" /></td>
+    </tr>
 }
 </table>
 @code {
     private List<ScriptRow> rows = new();
+    private readonly HashSet<int> _queued = new();
     private int done, total, percent;
+    private bool busy;
+    private string status = "";
 
     protected override void OnInitialized()
     {
@@ -29,25 +39,78 @@
             ui.Changed += OnProgress;
     }
 
-    private void Refresh() => rows = Db.ScriptRows.OrderBy(r => r.Id).ToList();
+    private void Refresh()
+    {
+        using var db = DbFactory.CreateDbContext();
+        rows = db.ScriptRows.OrderBy(r => r.Id).ToList();
+    }
 
-    private void OnProgress(int id, string status, int d, int t)
+    private void OnProgress(int id, string s, int d, int t)
     {
         done = d; total = t;
         percent = ProgressAggregator.Percent(d, t);
+        if (t > 0 && d >= t)
+            busy = false;
         Refresh();
         InvokeAsync(StateHasChanged);
     }
 
     private void RenderPending()
     {
-        var ids = Db.ScriptRows.Where(r => r.Status == "pending").Select(r => r.Id).ToList();
-        total = ids.Count; done = 0; percent = 0;
-        Queue.Enqueue(new RenderJob(ids, new TtsOptions("local", "auto", "English", Config.Voice, null)));
+        if (busy)
+        {
+            status = "A render is already in flight.";
+            return;
+        }
+
+        using var db = DbFactory.CreateDbContext();
+        var pending = db.ScriptRows.Where(r => r.Status == "pending")
+            .Where(r => !_queued.Contains(r.Id)).ToList();
+
+        var groups = pending
+            .GroupBy(r => EffectiveVoice(r.Speaker))
+            .ToList();
+
+        total = pending.Count; done = 0; percent = 0;
+        if (groups.Count == 0)
+        {
+            status = _queued.Count > 0
+                ? "Pending chunks are already queued for render."
+                : "No pending chunks.";
+            return;
+        }
+
+        foreach (var g in groups)
+        {
+            _queued.UnionWith(g.Select(r => r.Id));
+            Queue.Enqueue(new RenderJob(
+                g.Select(r => r.Id).ToList(),
+                new TtsOptions("local", "auto", "English", g.Key, null)));
+        }
+
+        busy = true;
+        var speakers = string.Join(", ", groups.Select(g => $"{g.Key} ({g.Count()})"));
+        status = $"Queued {groups.Count} voice group(s): {speakers}.";
+    }
+
+    private string EffectiveVoice(string speaker)
+    {
+        if (Config.AdapterAssignments.TryGetValue(speaker, out var adapter)
+            && !string.IsNullOrWhiteSpace(adapter))
+            return adapter;
+        if (Config.VoiceAssignments.TryGetValue(speaker, out var reference)
+            && !string.IsNullOrWhiteSpace(reference))
+            return reference;
+        return Config.Voice;
     }
 
     private void Merge() => status = "Merging runs from the Result page.";
-    private string status = "";
+
+    private static Task<byte[]?> LoadWav(int id)
+    {
+        var path = Path.Combine(AppPaths.WavDir, $"chunk_{id:D4}.wav");
+        return Task.FromResult(File.Exists(path) ? File.ReadAllBytes(path) : null);
+    }
 
     public void Dispose()
     {

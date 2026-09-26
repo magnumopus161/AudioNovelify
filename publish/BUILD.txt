@@ -1,27 +1,144 @@
-# AudioNovelify Windows publish — build record (Plan 03 Task 5)
+# AudioNovelify Windows publish — build record
 
-Date: 2026-09-23
-SDK: 10.0.400 (runtimes 10.0.8/10.0.11 present)
-MAUI workload: maui-windows 10.0.20
+Date: 2026-09-26
+SDK: 10.0.400 (maui-windows 10.0.20)
+Branch: plan06-wiring
 
 Publish command:
   dotnet publish src/AudioNovelify.Hybrid/ -f net10.0-windows10.0.19041.0 -c Release -o publish/
-Result: SUCCEED, AudioNovelify.Hybrid.exe (295,936 bytes) + full unpackaged output.
+Result: SUCCEED, AudioNovelify.Hybrid.exe + full unpackaged output.
 
-Automated tests: 21/21 PASS (Core 9, Gateway 7, Infra 2, UI 3).
+Automated tests: 51/51 PASS (Core 11, Gateway 21, Infra 2, UI 5, Hosting 12).
 
-Smoke boot: BLOCKED (open issue, not a code defect in app logic).
-- Symptom: exe exits during window activation; Event Viewer shows native
-  fault in Microsoft.UI.Xaml.dll (3.1.7.0), 0xc000027b, no managed exception.
-- Proven by bisection: managed code runs through CreateWindow return
-  (MainPage constructs fine); crash occurs between CreateWindow and OnStart.
-- Ruled out: TitleBarKit frame + Maui hook, BlazorWebView (plain Label page
-  crashes identically), missing wwwroot/WebView2 (both present, WebView2
-  153.x installed), missing app.manifest/ApplicationId (added, no change),
-  publish-vs-debug (both crash), WindowsAppSDKSelfContained (no change).
-- Control: stock `dotnet new maui` template published unpackaged RUNS on
-  this machine, so the environment can activate unpackaged WinUI.
-- Suspect remaining: project-level packaging delta (Sdk Razor vs Sdk,
-  MAUI SingleProject asset pipeline) — needs a Windows dev with VS
-  debugger or a maui-blazor template diff to close.
-- Workaround for QA: F5 from Visual Studio on a dev machine.
+Plan 06 status: Tasks 1-7 complete. The app now launches, all 9 routes
+are reachable from a nav rail, the voice designer works, per-speaker
+voices and LoRA adapters reach the render path, and audio is playable.
+The sidecar still returns sine tones, so nothing is real speech yet.
+
+## Smoke boot: PASSING
+
+The previous revision of this file recorded "Smoke boot: BLOCKED (open
+issue, not a code defect in app logic)" and attributed the crash to a
+project-level packaging delta, claiming closure required a Windows dev
+machine with the Visual Studio debugger. That diagnosis was wrong. No
+debugger was needed; the cause was five ordinary wiring defects, all
+found by bisecting the DI graph and reading the window state.
+
+Verified on every run below:
+  - process alive past 20 s (previously exited at 7-10 s)
+  - IsWindowVisible = True (previously False; the window was created with
+    the correct class and size but never shown)
+  - exit code: none (previously -1073741189 = 0xC000027B)
+  - %LocalAppData%\AudioNovelify\startup.log contains
+    "App started." and "Sidecar ready."
+
+## The five defects
+
+1. JobStore was never registered in DI. AppHost requires it, so
+   GetService<AppHost>() threw inside App.OnStart, synchronously, and
+   aborted startup. WinUI surfaced the unhandled exception as a native
+   fault in Microsoft.UI.Xaml.dll with no managed exception and no
+   ".NET Runtime" event, which is what sent the original investigation
+   down the WinUI packaging path.
+
+2. IRenderProgress was never registered. Editor.razor injects the
+   interface but only the concrete UiProgress was registered, so the
+   Editor page could not activate. Registered through a factory so the
+   interface and the concrete type resolve to the same instance; the
+   two-type registration would have produced two instances and a
+   progress bar that never updated.
+
+3. The SQLite schema was never created. No EnsureCreated and no
+   migrations, so every DB-backed page threw
+   "SqliteException: SQLite Error 1: 'no such table: scripts'".
+   AppHost.StartAsync also died on the same query, but inside a
+   fire-and-forget Task.Run, so the exception was swallowed: the sidecar
+   never started and the render loop never ran. The application looked
+   alive while being completely inert.
+
+4. blazor.webview.js was loaded without autostart="false", so the script
+   auto-started Blazor and BlazorWebView started it again. Caught as
+   "unhandledrejection: Blazor has already started."
+
+5. HybridTitleBar.razor imports "./titlebar.js", which resolves against
+   the host app's wwwroot, not the library's static web assets path. The
+   file ships at _content/BlazorHybrid.TitleBarKit/titlebar.js, so the
+   dynamic import failed, the JS interop threw, and Blazor displayed its
+   error notification ("An error has occurred.") on every launch. This is
+   defect 3 of 5 that BUILD.txt previously listed as "ruled out".
+
+   Diagnostic notes, because they cost time: this one raises no window
+   "error" or "unhandledrejection" event, and MAUI's BlazorWebView does
+   not route component-level logging through builder.Logging, so both a
+   window error listener and an ILogger provider see nothing. It only
+   reproduces by rendering HybridWindowFrame.
+
+## Ruled out along the way
+
+- SDK: stock `dotnet new maui-blazor` also uses Microsoft.NET.Sdk.Razor.
+- Static web assets: identical WinAppSDK 1.7 / Microsoft.UI.Xaml
+  3.1.7.2509 in a working control build and in ours.
+- WindowsAppSDKSelfContained, MauiXamlInflator, app.manifest identity,
+  app icon and splash declarations, Package.appxmanifest: none of these
+  changed the outcome.
+- The control experiment that was missing from the original
+  investigation: a stock maui-blazor published unpackaged runs
+  indefinitely on this machine, which proves the environment was never
+  the constraint.
+
+## Known remaining gaps
+
+- engine/shim.py returns 330/440 Hz sine tones. The sidecar performs no
+  real inference. Tracked in Plan 07.
+- engine/shim.py and MauiProgram locate python and the sidecar script at
+  runtime now, but the python interpreter must have fastapi and uvicorn
+  available. The system python on this machine does not; ALEXANDRIA_ROOT
+  and AUDIOMANUALIZE_SHIM override the defaults.
+
+## Corrections to earlier revisions of this file
+
+An earlier revision still listed, under "Known remaining gaps":
+
+    - No navigation: the app opens on "Page not found." because no route
+      is mapped to "/". All 8 pages are unreachable. Tracked in Plan 06
+      Task 5.
+
+That bullet was stale and contradicted the Plan 06 status section above.
+It described the state before Task 5 landed. The nav rail and the "/"
+route now exist, all 9 routes are reachable, and the app opens on Home
+with a live chunk-status summary. Treat it as resolved.
+
+## Final review round
+
+A whole-branch review after the smoke pass raised 3 Critical and 6
+Important findings. All were fixed before this revision:
+
+- BatchRenderer abandoned its worker tasks when the render token tripped
+  mid-loop, leaking the semaphore and killing the render loop silently.
+  The scheduler now breaks out and still awaits every started worker, and
+  the token is deliberately not handed to Task.Run. Covered by
+  Cancellation_settles_every_worker_instead_of_orphaning_them.
+- A scoped NovelDbContext shim was registered over the factory, so
+  singleton services shared one non-thread-safe context. The shim is gone,
+  Result.razor now uses IDbContextFactory like every other page, and the
+  DI test runs with ValidateScopes and ValidateOnBuild.
+- engine/shim.py was never copied to the output directory, so the shipped
+  app had a dead sidecar path. It is now an explicit None item with
+  CopyToOutputDirectory.
+- Re-annotating a script left stale chunk wavs behind, which the next
+  merge then concatenated into the export.
+- The sidecar redirected stderr but never read it, so a chatty child could
+  block forever once the pipe buffer filled.
+- SQLite had no busy timeout, so 4 concurrent render workers could fail
+  with SQLITE_BUSY.
+- Double-clicking Render Pending enqueued the same chunks twice and had
+  two workers writing the same wav.
+- The Home poll loop swallowed failures with no user-visible error.
+- ConfigurationStore serialized its own file path into config.json.
+- SmartChunker measured the cap against pre-trim lengths, so merged text
+  could exceed maxChars by the join space.
+- Voices.razor base64-encoded a reference clip during render; it now uses
+  the AudioPlayer component, which loads on demand.
+- App.OnStart returned silently when AppHost was missing, and its error
+  path could itself throw if the log directory did not exist.
+

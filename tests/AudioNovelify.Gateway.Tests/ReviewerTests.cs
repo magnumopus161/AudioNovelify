@@ -12,9 +12,11 @@ public sealed class ReviewerTests
     private sealed class StubHandler : HttpMessageHandler
     {
         private readonly string _json;
+        public string? LastBody;
         public StubHandler(string json) => _json = json;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
+            LastBody = req.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult();
             var body = JsonSerializer.Serialize(new
             {
                 choices = new[] { new { message = new { content = _json } } }
@@ -27,11 +29,23 @@ public sealed class ReviewerTests
     }
 
     [Fact]
+    public async Task ReviewAsync_sends_the_configured_system_prompt()
+    {
+        var handler = new StubHandler("[]");
+        var reviewer = new LlmScriptReviewer(new HttpClient(handler),
+            "http://localhost:1234", "local", "qwen", "CUSTOM REVIEW PROMPT");
+        await reviewer.ReviewAsync(
+            new[] { new ScriptChunk(0, "ELENA", "Leave!", "neutral", 0.2, "Calm.", "pending") });
+        Assert.Contains("CUSTOM REVIEW PROMPT", handler.LastBody);
+    }
+
+    [Fact]
     public async Task ReviewAsync_applies_corrected_emotion_and_keeps_ids()
     {
         var llmJson = """[{"id":0,"emotion":"angry","intensity":0.7,"instruct":"Snapping."}]""";
         var http = new HttpClient(new StubHandler(llmJson));
-        var reviewer = new LlmScriptReviewer(http, "http://localhost:1234", "local", "qwen");
+        var reviewer = new LlmScriptReviewer(http, "http://localhost:1234", "local", "qwen",
+            AppConfig.DefaultReviewSystem);
         var input = new[] { new ScriptChunk(0, "ELENA", "Leave!", "neutral", 0.2, "Calm.", "pending") };
         var fixed_ = await reviewer.ReviewAsync(input);
         Assert.Single(fixed_);

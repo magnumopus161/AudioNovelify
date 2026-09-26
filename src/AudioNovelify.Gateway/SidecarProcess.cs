@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace AudioNovelify.Gateway;
 
@@ -6,18 +7,63 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
 {
     private Process? _proc;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private readonly StringBuilder _stderr = new();
+    private readonly object _stderrLock = new();
 
     public bool IsRunning => _proc is not null && !_proc.HasExited;
 
     public string HealthUrl { get; } = healthUrl;
 
+    public string? LastError { get; private set; }
+
     public void Start()
     {
-        _proc = Process.Start(new ProcessStartInfo(exe, args)
+        try
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        });
+            _proc = Process.Start(new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+            });
+            LastError = _proc is null ? "Process.Start returned null." : null;
+            if (_proc is not null)
+                PumpStderr(_proc);
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            throw;
+        }
+    }
+
+    private void PumpStderr(Process proc) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            while (await proc.StandardError.ReadLineAsync() is { } line)
+            {
+                lock (_stderrLock)
+                {
+                    _stderr.AppendLine(line);
+                    if (_stderr.Length > 8192) _stderr.Clear();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // Expected once the sidecar is killed during shutdown.
+        }
+    });
+
+    private string StderrTail()
+    {
+        lock (_stderrLock)
+        {
+            var text = _stderr.ToString().Trim();
+            if (text.Length == 0) return string.Empty;
+            return " | sidecar stderr: " + (text.Length > 400 ? text[^400..] : text);
+        }
     }
 
     public async Task<bool> WaitForReadyAsync(int tries = 30, CancellationToken ct = default)
@@ -28,9 +74,16 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
             {
                 using var res = await _http.GetAsync(HealthUrl, ct);
                 if (res.IsSuccessStatusCode)
+                {
+                    LastError = null;
                     return true;
+                }
+                LastError = $"Health probe returned {(int)res.StatusCode}.";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LastError = ex.Message + StderrTail();
+            }
             await Task.Delay(1000, ct);
         }
         return false;

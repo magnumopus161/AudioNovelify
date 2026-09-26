@@ -2,9 +2,11 @@
 @using AudioNovelify.Core
 @using AudioNovelify.Gateway
 @using AudioNovelify.Infrastructure
+@using Microsoft.EntityFrameworkCore
 @inject LlmScriptAnnotator Annotator
 @inject LlmScriptReviewer Reviewer
-@inject NovelDbContext Db
+@inject ConfigurationStore Config
+@inject IDbContextFactory<NovelDbContext> DbFactory
 
 <h1>Script</h1>
 <textarea @bind="bookText" rows="8" cols="80" placeholder="Paste book text or .txt content here"></textarea>
@@ -21,28 +23,67 @@
 
     private async Task Generate()
     {
-        var chunks = await Annotator.AnnotateAsync(bookText);
-        Db.ScriptRows.RemoveRange(Db.ScriptRows);
-        foreach (var c in chunks)
-            Db.ScriptRows.Add(new ScriptRow { Speaker = c.Speaker, Text = c.Text, Emotion = c.Emotion, Intensity = c.Intensity, Instruct = c.Instruct, Status = "pending" });
-        await Db.SaveChangesAsync();
-        rows = Db.ScriptRows.ToList();
-        status = $"Generated {rows.Count} chunks.";
+        var raw = await Annotator.AnnotateAsync(bookText);
+        var merged = SmartChunker.GroupLines(raw, maxChars: 500);
+        var voices = new VoiceMap(Config.Aliases);
+        var resolved = merged
+            .Select(c => c with { Speaker = voices.ResolveTarget(c.Speaker) })
+            .ToList();
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        db.ScriptRows.RemoveRange(db.ScriptRows);
+        foreach (var c in resolved)
+            db.ScriptRows.Add(new ScriptRow
+            {
+                Speaker = c.Speaker, Text = c.Text, Emotion = c.Emotion,
+                Intensity = c.Intensity, Instruct = c.Instruct, Status = "pending",
+            });
+        await db.SaveChangesAsync();
+
+        foreach (var stale in Directory.Exists(AppPaths.WavDir)
+                     ? Directory.GetFiles(AppPaths.WavDir, "chunk_*.wav")
+                     : Array.Empty<string>())
+        {
+            if (int.TryParse(Path.GetFileName(stale).AsSpan(6, 4), out var idx)
+                && idx > resolved.Count)
+                File.Delete(stale);
+        }
+
+        rows = resolved.Select((c, i) => new ScriptRow
+        {
+            Id = i + 1, Speaker = c.Speaker, Text = c.Text, Emotion = c.Emotion,
+            Intensity = c.Intensity, Instruct = c.Instruct, Status = c.Status,
+        }).ToList();
+        status = $"Generated {rows.Count} chunks from {raw.Count} annotated lines.";
     }
 
     private async Task Review()
     {
-        var current = Db.ScriptRows.ToList()
-            .Select(r => new ScriptChunk(r.Id, r.Speaker, r.Text, r.Emotion, r.Intensity, r.Instruct, r.Status, r.PauseAfterMs))
+        List<ScriptRow> currentRows;
+        await using (var db = await DbFactory.CreateDbContextAsync())
+            currentRows = await db.ScriptRows.OrderBy(r => r.Id).ToListAsync();
+
+        var current = currentRows
+            .Select(r => new ScriptChunk(r.Id, r.Speaker, r.Text, r.Emotion,
+                r.Intensity, r.Instruct, r.Status, r.PauseAfterMs))
             .ToList();
         var fixed_ = await Reviewer.ReviewAsync(current);
-        foreach (var c in fixed_)
+
+        await using (var db = await DbFactory.CreateDbContextAsync())
         {
-            var row = Db.ScriptRows.Find(c.Id);
-            if (row is not null) { row.Emotion = c.Emotion; row.Intensity = c.Intensity; row.Instruct = c.Instruct; }
+            foreach (var c in fixed_)
+            {
+                var row = await db.ScriptRows.FindAsync(c.Id);
+                if (row is null) continue;
+                row.Emotion = c.Emotion;
+                row.Intensity = c.Intensity;
+                row.Instruct = c.Instruct;
+            }
+            await db.SaveChangesAsync();
         }
-        await Db.SaveChangesAsync();
-        rows = Db.ScriptRows.ToList();
+
+        await using (var db = await DbFactory.CreateDbContextAsync())
+            rows = await db.ScriptRows.OrderBy(r => r.Id).ToListAsync();
         status = "Reviewed.";
     }
 }

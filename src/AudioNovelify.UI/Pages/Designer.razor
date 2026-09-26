@@ -1,3 +1,94 @@
 @page "/designer"
+@using AudioNovelify.Gateway
+@using AudioNovelify.UI.Components
+@inject TtsGateway Tts
+@inject DesignLibrary Library
+
 <h1>Voice Designer</h1>
-<p>Available in Plan 04.</p>
+<p>Design a voice from scratch, hear it, then assign it to a speaker on the Voices page.</p>
+
+<div class="designer-form">
+    <label>Name <input @bind="name" placeholder="narrator_warm" /></label>
+    <label>Description <input @bind="description" size="60" placeholder="warm low male narrator, unhurried" /></label>
+    <label>Sample text <input @bind="sampleText" size="60" placeholder="The road was long, and the light was already failing." /></label>
+    <button @onclick="Generate" disabled="@busy">@(busy ? "Generating..." : "Generate preview")</button>
+</div>
+<p>@status</p>
+
+@if (_preview is not null)
+{
+    <section>
+        <h2>Preview</h2>
+        <audio controls src="@_preview" autoplay></audio>
+    </section>
+}
+
+<section>
+    <h2>Saved voices (@voices.Count)</h2>
+    @if (voices.Count == 0)
+    {
+        <p>Nothing designed yet.</p>
+    }
+    <ul>
+    @foreach (var v in voices)
+    {
+        <li>
+            <b>@v.Name</b> - @v.Description
+            <AudioPlayer Loader="@(() => LoadWav(v.AudioFile))" Label="Play" />
+            <button @onclick="@(() => Remove(v))">Delete</button>
+        </li>
+    }
+    </ul>
+</section>
+
+@code {
+    private string name = "", description = "", sampleText = "", status = "";
+    private string? _preview;
+    private bool busy;
+    private IReadOnlyList<DesignedVoice> voices = Array.Empty<DesignedVoice>();
+
+    protected override void OnInitialized() => voices = Library.Load();
+
+    private async Task Generate()
+    {
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            status = "A description is required.";
+            return;
+        }
+        busy = true;
+        status = "Generating...";
+        try
+        {
+            var text = string.IsNullOrWhiteSpace(sampleText) ? "Hello world." : sampleText;
+            var wav = await Tts.VoiceDesignAsync(description, text);
+            var created = Library.Create(
+                string.IsNullOrWhiteSpace(name) ? description : name, description, text, wav);
+            voices = Library.Load();
+            _preview = $"data:audio/wav;base64,{Convert.ToBase64String(wav)}";
+            status = $"Saved {created.Name}.";
+            name = ""; description = ""; sampleText = "";
+        }
+        catch (Exception ex)
+        {
+            status = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private Task<byte[]?> LoadWav(string audioFile)
+    {
+        var path = Path.Combine(AppPaths.DesignedVoiceDir, audioFile);
+        return Task.FromResult(File.Exists(path) ? File.ReadAllBytes(path) : null);
+    }
+
+    private void Remove(DesignedVoice v)
+    {
+        Library.Delete(v.Id);
+        voices = Library.Load();
+        status = $"Deleted {v.Name}.";
+    }
+}
