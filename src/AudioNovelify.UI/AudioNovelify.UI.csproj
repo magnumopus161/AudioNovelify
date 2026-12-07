@@ -1,16 +1,12 @@
-<Project Sdk="Microsoft.NET.Sdk.Razor">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.11" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
     <ProjectReference Include="..\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
-    <ProjectReference Include="..\..\vendor\Unpoly.Blazor.Shadcn\src\Unpoly.Blazor.Shadcn\Unpoly.Blazor.Shadcn.csproj" />
   </ItemGroup>
 </Project>

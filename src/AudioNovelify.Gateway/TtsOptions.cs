@@ -5,4 +5,5 @@ public sealed record TtsOptions(
     string Device,
     string Language,
     string Voice,
-    int? Seed);
+    int? Seed,
+    string ReferenceWavPath = "");

@@ -23,6 +23,7 @@ class SpeakRequest(BaseModel):
     instruct: str = ""
     voice: str = ""
     seed: Optional[int] = None
+    reference_wav: Optional[str] = None
 
 
 @app.get("/health")

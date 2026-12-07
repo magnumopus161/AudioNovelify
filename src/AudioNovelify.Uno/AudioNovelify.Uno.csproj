@@ -1,0 +1,28 @@
+<Project Sdk="Uno.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <Nullable>enable</Nullable>
+
+    <ApplicationTitle>AudioNovelify</ApplicationTitle>
+    <ApplicationId>com.audionovelify.app</ApplicationId>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <Description>AudioNovelify desktop studio powered by Uno Platform, Uno Material (Material 3), and Microsoft.UI.Reactor.</Description>
+
+    <UnoFeatures>
+      Material;
+      Reactor;
+    </UnoFeatures>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
+    <ProjectReference Include="..\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
+    <ProjectReference Include="..\AudioNovelify.UI\AudioNovelify.UI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\engine\shim.py" Link="engine\shim.py" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\engine\shim.py')" />
+  </ItemGroup>
+</Project>

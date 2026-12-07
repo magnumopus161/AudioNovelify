@@ -1,27 +1,29 @@
-# AudioNovelify Windows publish — build record (Plan 03 Task 5)
+# AudioNovelify Uno Platform + Reactor + Uno Material (Material 3) — build & verification record
 
-Date: 2026-09-23
-SDK: 10.0.400 (runtimes 10.0.8/10.0.11 present)
-MAUI workload: maui-windows 10.0.20
+Date: 2026-12-07
+.NET SDK: 10.0.401
+Uno.Sdk: 7.0.22 (TargetFramework: net10.0-desktop / Skia Desktop)
+Design System: Uno Material 3 via <UnoFeatures>Material;Reactor;</UnoFeatures> (Uno.Material.WinUI 9.0.1, Uno.Themes.WinUI 9.0.1, Uno.Fonts.Roboto 2.10.1)
+UI Framework: Uno.Microsoft.UI.Reactor 0.1.1 (pure C# declarative MVU, zero XAML; initializes Uno.Material.WinUI.GlobalStaticResources before merging MaterialTheme)
+
+Build commands:
+  dotnet build AudioNovelify.sln -c Debug
+  dotnet build AudioNovelify.sln -c Release
+Result: SUCCEEDED (0 errors in Debug and Release).
+
+Automated tests:
+  dotnet test AudioNovelify.sln -c Release --no-build -- RunConfiguration.DotNetHostPath="C:\Program Files\dotnet\dotnet.exe"
+Result: 30/30 PASS (Core 9, Gateway 11, Infrastructure 2, UI 8).
 
 Publish command:
-  dotnet publish src/AudioNovelify.Hybrid/ -f net10.0-windows10.0.19041.0 -c Release -o publish/
-Result: SUCCEED, AudioNovelify.Hybrid.exe (295,936 bytes) + full unpackaged output.
+  dotnet publish src/AudioNovelify.Uno/AudioNovelify.Uno.csproj -f net10.0-desktop -c Release
+Result: SUCCEEDED (0 errors), output at src/AudioNovelify.Uno/bin/Release/net10.0-desktop/publish/ (bundles Uno.Material.WinUI.dll, Uno.Themes.WinUI.dll, Uno.Fonts.Roboto.dll, Reactor.dll, and engine/shim.py).
 
-Automated tests: 21/21 PASS (Core 9, Gateway 7, Infra 2, UI 3).
+Smoke boot:
+  dotnet src/AudioNovelify.Uno/bin/Release/net10.0-desktop/publish/AudioNovelify.Uno.dll (6s)
+  dotnet src/AudioNovelify.Uno/bin/Debug/net10.0-desktop/AudioNovelify.Uno.dll (5s)
+Result: PASS — both Release publish and Debug stayed running cleanly with 0 stdout/stderr errors and wrote App started entries to %LocalAppData%\AudioNovelify\startup.log.
+Note: Direct .exe apphosts (testhost.exe) hit 0xC0000142 in this non-interactive tool shell environment, whereas launching via dotnet.exe runs cleanly.
 
-Smoke boot: BLOCKED (open issue, not a code defect in app logic).
-- Symptom: exe exits during window activation; Event Viewer shows native
-  fault in Microsoft.UI.Xaml.dll (3.1.7.0), 0xc000027b, no managed exception.
-- Proven by bisection: managed code runs through CreateWindow return
-  (MainPage constructs fine); crash occurs between CreateWindow and OnStart.
-- Ruled out: TitleBarKit frame + Maui hook, BlazorWebView (plain Label page
-  crashes identically), missing wwwroot/WebView2 (both present, WebView2
-  153.x installed), missing app.manifest/ApplicationId (added, no change),
-  publish-vs-debug (both crash), WindowsAppSDKSelfContained (no change).
-- Control: stock `dotnet new maui` template published unpackaged RUNS on
-  this machine, so the environment can activate unpackaged WinUI.
-- Suspect remaining: project-level packaging delta (Sdk Razor vs Sdk,
-  MAUI SingleProject asset pipeline) — needs a Windows dev with VS
-  debugger or a maui-blazor template diff to close.
-- Workaround for QA: F5 from Visual Studio on a dev machine.
+Run locally:
+  dotnet run --project src/AudioNovelify.Uno/AudioNovelify.Uno.csproj -f net10.0-desktop

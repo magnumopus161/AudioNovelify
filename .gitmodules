@@ -1,6 +1,0 @@
-[submodule "vendor/BlazorHybrid.TitleBarKit"]
-	path = vendor/BlazorHybrid.TitleBarKit
-	url = https://github.com/chicuong2k3/BlazorHybrid.TitleBarKit.git
-[submodule "vendor/Unpoly.Blazor.Shadcn"]
-	path = vendor/Unpoly.Blazor.Shadcn
-	url = https://github.com/chicuong2k3/Unpoly.Blazor.Shadcn.git

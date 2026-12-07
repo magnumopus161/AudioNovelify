@@ -1,10 +1,31 @@
+using AudioNovelify.Core;
 using AudioNovelify.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
 namespace AudioNovelify.Gateway;
 
-public sealed class BatchRenderer(TtsGateway tts, NovelDbContext db, string wavDir)
+public sealed class BatchRenderer
 {
+    private readonly TtsGateway _tts;
+    private readonly IDbContextFactory<NovelDbContext>? _dbFactory;
+    private readonly NovelDbContext? _sharedDb;
+    private readonly SemaphoreSlim _sharedDbLock = new(1, 1);
+    private readonly string _defaultWavDir;
+
+    public BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbContext> dbFactory, string defaultWavDir)
+    {
+        _tts = tts;
+        _dbFactory = dbFactory;
+        _defaultWavDir = defaultWavDir;
+    }
+
+    public BatchRenderer(TtsGateway tts, NovelDbContext db, string defaultWavDir)
+    {
+        _tts = tts;
+        _sharedDb = db;
+        _defaultWavDir = defaultWavDir;
+    }
+
     public static IReadOnlyList<IReadOnlyList<int>> SubBatch(int[] lens, int minSize, double ratio)
     {
         var order = lens.Select((len, idx) => (len, idx)).OrderBy(p => p.len).ToList();
@@ -28,43 +49,187 @@ public sealed class BatchRenderer(TtsGateway tts, NovelDbContext db, string wavD
         return groups;
     }
 
-    public async Task RenderPendingAsync(RenderJob job, IRenderProgress progress, int maxWorkers = 4, CancellationToken ct = default)
+    public async Task RenderPendingAsync(
+        RenderJob job,
+        IRenderProgress progress,
+        int maxWorkers = 4,
+        CancellationToken ct = default)
     {
-        var rows = await db.ScriptRows.Where(r => job.ChunkIds.Contains(r.Id)).ToListAsync(ct);
-        var order = rows.OrderBy(r => r.Text.Length).Select(r => r.Id).ToArray();
-        var lens = rows.OrderBy(r => r.Text.Length).Select(r => r.Text.Length).ToArray();
+        if (job.ChunkIds.Count == 0)
+            return;
+
+        var targetWavDir = string.IsNullOrWhiteSpace(job.WavDir) ? _defaultWavDir : job.WavDir;
+        Directory.CreateDirectory(targetWavDir);
+
+        var (rows, profiles) = await LoadJobDataAsync(job, ct);
+        if (rows.Count == 0)
+            return;
+
+        var ordered = rows.OrderBy(r => r.Text.Length).ToList();
+        var lens = ordered.Select(r => r.Text.Length).ToArray();
         var done = 0;
-        using var gate = new SemaphoreSlim(maxWorkers);
-        var tasks = new List<Task>();
+        using var gate = new SemaphoreSlim(Math.Max(1, maxWorkers));
+        var tasks = new List<Task>(ordered.Count);
+
         foreach (var group in SubBatch(lens, minSize: 4, ratio: 5.0))
         {
             foreach (var pos in group)
             {
-                var row = rows.First(r => r.Id == order[pos]);
+                var item = ordered[pos];
                 await gate.WaitAsync(ct);
                 tasks.Add(Task.Run(async () =>
                 {
+                    var finalStatus = "error";
                     try
                     {
-                        row.Status = "generating";
-                        await db.SaveChangesAsync(ct);
-                        var wav = await tts.SpeakAsync(
-                            new Core.ScriptChunk(row.Id, row.Speaker, row.Text, row.Emotion, row.Intensity, row.Instruct, row.Status, row.PauseAfterMs),
-                            job.Options, ct);
-                        await File.WriteAllBytesAsync(Path.Combine(wavDir, $"chunk_{row.Id:D4}.wav"), wav, ct);
-                        row.Status = "done";
+                        await UpdateStatusAsync(item.Id, "generating", ct);
+                        var resolved = CharacterVoiceResolver.Resolve(item.Speaker, profiles, job.Options.Voice);
+                        var chunkOptions = job.Options with
+                        {
+                            Voice = resolved.Voice,
+                            ReferenceWavPath = resolved.ReferenceWavPath,
+                        };
+                        var wav = await _tts.SpeakAsync(
+                            new ScriptChunk(
+                                item.Id,
+                                item.Speaker,
+                                item.Text,
+                                item.Emotion,
+                                item.Intensity,
+                                item.Instruct,
+                                "generating",
+                                item.PauseAfterMs),
+                            chunkOptions,
+                            ct);
+                        await File.WriteAllBytesAsync(
+                            Path.Combine(targetWavDir, $"chunk_{item.Id:D4}.wav"),
+                            wav,
+                            ct);
+                        finalStatus = "done";
                     }
                     catch
                     {
-                        row.Status = "error";
+                        finalStatus = "error";
                     }
-                    await db.SaveChangesAsync(ct);
-                    Interlocked.Increment(ref done);
-                    progress.Report(row.Id, row.Status, done, rows.Count);
-                    gate.Release();
-                }, ct));
+                    finally
+                    {
+                        try
+                        {
+                            await UpdateStatusAsync(item.Id, finalStatus, CancellationToken.None);
+                        }
+                        catch
+                        {
+                        }
+                        var currentDone = Interlocked.Increment(ref done);
+                        progress.Report(item.Id, finalStatus, currentDone, ordered.Count);
+                        gate.Release();
+                    }
+                }, CancellationToken.None));
             }
         }
+
         await Task.WhenAll(tasks);
     }
+
+    private async Task<(List<ChunkSnapshot> Rows, IReadOnlyList<CharacterVoiceProfile> Profiles)> LoadJobDataAsync(
+        RenderJob job,
+        CancellationToken ct)
+    {
+        if (_dbFactory is not null)
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            return await ReadFromDbAsync(db, job, ct);
+        }
+
+        await _sharedDbLock.WaitAsync(ct);
+        try
+        {
+            return await ReadFromDbAsync(_sharedDb!, job, ct);
+        }
+        finally
+        {
+            _sharedDbLock.Release();
+        }
+    }
+
+    private static async Task<(List<ChunkSnapshot> Rows, IReadOnlyList<CharacterVoiceProfile> Profiles)> ReadFromDbAsync(
+        NovelDbContext db,
+        RenderJob job,
+        CancellationToken ct)
+    {
+        var chunkIds = job.ChunkIds.ToList();
+        var rows = await db.ScriptRows
+            .AsNoTracking()
+            .Where(r => chunkIds.Contains(r.Id))
+            .Select(r => new ChunkSnapshot(
+                r.Id,
+                r.Speaker,
+                r.Text,
+                r.Emotion,
+                r.Intensity,
+                r.Instruct,
+                r.PauseAfterMs,
+                r.ProjectId))
+            .ToListAsync(ct);
+
+        IReadOnlyList<CharacterVoiceProfile> profiles;
+        if (job.Characters is not null)
+        {
+            profiles = job.Characters;
+        }
+        else if (job.ProjectId is int pid)
+        {
+            profiles = await db.Characters
+                .AsNoTracking()
+                .Where(c => c.ProjectId == pid)
+                .Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))
+                .ToListAsync(ct);
+        }
+        else
+        {
+            profiles = Array.Empty<CharacterVoiceProfile>();
+        }
+
+        return (rows, profiles);
+    }
+
+    private async Task UpdateStatusAsync(int chunkId, string status, CancellationToken ct)
+    {
+        if (_dbFactory is not null)
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == chunkId, ct);
+            if (row is not null)
+            {
+                row.Status = status;
+                await db.SaveChangesAsync(ct);
+            }
+            return;
+        }
+
+        await _sharedDbLock.WaitAsync(ct);
+        try
+        {
+            var row = await _sharedDb!.ScriptRows.FirstOrDefaultAsync(r => r.Id == chunkId, ct);
+            if (row is not null)
+            {
+                row.Status = status;
+                await _sharedDb.SaveChangesAsync(ct);
+            }
+        }
+        finally
+        {
+            _sharedDbLock.Release();
+        }
+    }
+
+    private sealed record ChunkSnapshot(
+        int Id,
+        string Speaker,
+        string Text,
+        string Emotion,
+        double Intensity,
+        string Instruct,
+        int? PauseAfterMs,
+        int? ProjectId);
 }
