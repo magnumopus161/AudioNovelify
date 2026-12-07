@@ -14,10 +14,7 @@ public sealed class JobStore
     public async Task<int> ResetStuckGeneratingAsync(CancellationToken ct = default)
     {
         if (_factory is not null)
-        {
-            await using var db = await _factory.CreateDbContextAsync(ct);
-            return await ResetCoreAsync(db, ct);
-        }
+            return await SqliteStorageHelper.ExecuteWriteAsync(_factory, db => ResetCoreAsync(db, ct), ct);
 
         return await ResetCoreAsync(_db!, ct);
     }

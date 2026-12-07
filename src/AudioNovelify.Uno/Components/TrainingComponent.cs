@@ -1,6 +1,7 @@
 using AudioNovelify.Gateway;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Xaml;
 using static Microsoft.UI.Reactor.Factories;
 
 namespace AudioNovelify.Uno.Components;
@@ -67,6 +68,7 @@ public sealed class TrainingComponent : Component
             }
             catch (OperationCanceledException)
             {
+                System.Diagnostics.Trace.TraceInformation("LoRA job polling canceled.");
             }
             catch (Exception ex)
             {
@@ -104,24 +106,48 @@ public sealed class TrainingComponent : Component
             }
         }
 
-        return ReactorHelpers.PageScroll("LoRA Training",
-            TextBox(adapter, setAdapter, header: "Adapter"),
-            TextBox(dataset, setDataset, header: "Dataset"),
-            NumberBox(epochs, v => setEpochs(double.IsNaN(v) ? 1 : Math.Max(1, Math.Round(v))), header: "Epochs"),
-            HStack(12,
-                Button("Start Training", () => _ = StartTrainingAsync()).MaterialFilled().IsEnabled(!isBusy),
-                Button("Refresh Models", () => _ = LoadModelsAsync()).MaterialOutlined().IsEnabled(!isBusy),
-                isBusy ? ProgressIndeterminate().Width(120) : Empty()
-            ),
-            Material3.BodySecondary(status),
-            VStack(8,
-                ForEach(models, m =>
-                    Material3.Card(HStack(8,
-                        Material3.TitleSmall(m.Name),
-                        Material3.Label(m.AdapterId)
-                    )).Padding(12).WithKey($"lora-{m.AdapterId}")
-                )
+        var actions = HStack(8,
+            isBusy ? ProgressIndeterminate().Width(100) : Empty(),
+            Button("Refresh Models", () => _ = LoadModelsAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Start Training", () => _ = StartTrainingAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var jobPanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Training Job"),
+            TextBox(adapter, setAdapter, placeholderText: "my-narrator-lora", header: "Adapter Name").StudioInput(),
+            TextBox(dataset, setDataset, placeholderText: "dataset project name", header: "Dataset").StudioInput(),
+            NumberBox(epochs, v => setEpochs(double.IsNaN(v) ? 1 : Math.Max(1, Math.Round(v))), header: "Epochs").StudioInput(),
+            StudioUI.Divider(),
+            StudioUI.FieldLabel("TRAINING PRESET"),
+            HStack(8,
+                StudioUI.Badge("LR 5e-6"),
+                StudioUI.Badge("Rank 32"),
+                StudioUI.Badge("Alpha 64")
             )
-        );
+        ));
+
+        var modelsPanel = StudioUI.Panel(VStack(12,
+            StudioUI.Columns(8,
+                (GridSize.Star(1), StudioUI.SectionTitle("Trained Adapters")),
+                (GridSize.Auto, StudioUI.Badge($"{models.Count} models", models.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral))),
+            models.Count == 0
+                ? StudioUI.EmptyState("No trained adapters found", "Start a LoRA training job on the left or click Refresh Models once the sidecar is online.")
+                : VStack(8,
+                    ForEach(models, m =>
+                        StudioUI.ListRow(StudioUI.Columns(10,
+                            (GridSize.Star(1), StudioUI.CardTitle(m.Name).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Auto, StudioUI.Badge(m.AdapterId, BadgeTone.Accent))))
+                            .WithKey($"lora-{m.AdapterId}")
+                    )
+                )
+        ));
+
+        return StudioUI.WorkspacePage(
+            "LoRA Training",
+            "Fine-tune custom LoRA voice adapters from curated datasets.",
+            actions,
+            status,
+            StudioUI.Columns(20,
+                (GridSize.Star(1), jobPanel.VAlign(VerticalAlignment.Top)),
+                (GridSize.Star(1), modelsPanel.VAlign(VerticalAlignment.Top))));
     }
 }

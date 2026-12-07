@@ -107,8 +107,9 @@ public sealed class BatchRenderer
                             ct);
                         finalStatus = "done";
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        System.Diagnostics.Trace.TraceWarning($"TTS synthesis failed for chunk {item.Id}: {ex.Message}");
                         finalStatus = "error";
                     }
                     finally
@@ -117,8 +118,9 @@ public sealed class BatchRenderer
                         {
                             await UpdateStatusAsync(item.Id, finalStatus, CancellationToken.None);
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            System.Diagnostics.Trace.TraceWarning($"Failed to persist status '{finalStatus}' for chunk {item.Id}: {ex.Message}");
                         }
                         var currentDone = Interlocked.Increment(ref done);
                         progress.Report(item.Id, finalStatus, currentDone, ordered.Count);
@@ -197,13 +199,15 @@ public sealed class BatchRenderer
     {
         if (_dbFactory is not null)
         {
-            await using var db = await _dbFactory.CreateDbContextAsync(ct);
-            var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == chunkId, ct);
-            if (row is not null)
+            await SqliteStorageHelper.ExecuteWriteAsync(_dbFactory, async db =>
             {
-                row.Status = status;
-                await db.SaveChangesAsync(ct);
-            }
+                var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == chunkId, ct);
+                if (row is not null)
+                {
+                    row.Status = status;
+                    await db.SaveChangesAsync(ct);
+                }
+            }, ct);
             return;
         }
 

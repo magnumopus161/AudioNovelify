@@ -1,13 +1,17 @@
 using System.Data;
+using System.Diagnostics;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace AudioNovelify.Infrastructure;
 
 public static class NovelDbInitializer
 {
+    private static readonly int[] RetryDelaysMs = [150, 300, 500, 800, 1200];
+
     public static async Task EnsureSchemaAsync(
         IDbContextFactory<NovelDbContext> factory,
-        string defaultVoice = "Ryan",
+        string defaultVoice = "",
         IReadOnlyDictionary<string, string>? legacyAliases = null,
         IReadOnlyDictionary<string, string>? legacyVoiceAssignments = null,
         CancellationToken ct = default)
@@ -18,68 +22,141 @@ public static class NovelDbInitializer
 
     public static async Task EnsureSchemaAsync(
         NovelDbContext db,
-        string defaultVoice = "Ryan",
+        string defaultVoice = "",
         IReadOnlyDictionary<string, string>? legacyAliases = null,
         IReadOnlyDictionary<string, string>? legacyVoiceAssignments = null,
         CancellationToken ct = default)
     {
-        await db.Database.EnsureCreatedAsync(ct);
-
         var conn = db.Database.GetDbConnection();
-        var wasClosed = conn.State == ConnectionState.Closed;
-        if (wasClosed)
-            await db.Database.OpenConnectionAsync(ct);
+        var (isFileBacked, dataSource) = SqliteStorageHelper.InspectConnection(conn.ConnectionString);
+        var parentDir = isFileBacked ? Path.GetDirectoryName(dataSource) : null;
+        if (isFileBacked)
+            SqliteStorageHelper.EnsureFileWritable(dataSource);
 
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            await ExecuteNonQueryAsync(conn, """
-                CREATE TABLE IF NOT EXISTS "projects" (
-                    "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                    "Name" TEXT NOT NULL,
-                    "Description" TEXT NOT NULL,
-                    "DefaultVoice" TEXT NOT NULL,
-                    "SourceText" TEXT NOT NULL,
-                    "CreatedAtUtc" TEXT NOT NULL,
-                    "UpdatedAtUtc" TEXT NOT NULL
-                );
-                """, ct);
-
-            await ExecuteNonQueryAsync(conn, """
-                CREATE TABLE IF NOT EXISTS "characters" (
-                    "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                    "ProjectId" INTEGER NOT NULL,
-                    "Name" TEXT NOT NULL,
-                    "Voice" TEXT NOT NULL,
-                    "AliasOf" TEXT NOT NULL,
-                    "PersonaDescription" TEXT NOT NULL,
-                    "SampleText" TEXT NOT NULL,
-                    "ReferenceWavPath" TEXT NOT NULL,
-                    "Notes" TEXT NOT NULL,
-                    CONSTRAINT "FK_characters_projects_ProjectId" FOREIGN KEY ("ProjectId") REFERENCES "projects" ("Id") ON DELETE CASCADE
-                );
-                """, ct);
-
-            await ExecuteNonQueryAsync(conn, """
-                CREATE UNIQUE INDEX IF NOT EXISTS "IX_characters_ProjectId_Name"
-                ON "characters" ("ProjectId", "Name");
-                """, ct);
-
-            if (!await ColumnExistsAsync(conn, "scripts", "ProjectId", ct))
+            var wasClosed = conn.State == ConnectionState.Closed;
+            try
             {
-                await ExecuteNonQueryAsync(conn, """
-                    ALTER TABLE "scripts" ADD COLUMN "ProjectId" INTEGER NULL;
-                    """, ct);
-            }
+                if (wasClosed)
+                    await db.Database.OpenConnectionAsync(ct);
 
-            await ExecuteNonQueryAsync(conn, """
-                CREATE INDEX IF NOT EXISTS "IX_scripts_ProjectId"
-                ON "scripts" ("ProjectId");
-                """, ct);
-        }
-        finally
-        {
-            if (wasClosed && conn.State != ConnectionState.Closed)
-                await db.Database.CloseConnectionAsync();
+                if (isFileBacked)
+                {
+                    if (SqliteStorageHelper.IsConnectionReadOnly(conn))
+                        throw new SqliteException($"Database '{dataSource}' was opened read-only by SQLite.", 8, 8);
+
+                    if (!string.IsNullOrWhiteSpace(parentDir)
+                        && !SqliteStorageHelper.IsDirectoryWritable(parentDir, out var dirError))
+                    {
+                        throw new SqliteException($"Database directory '{parentDir}' is not writable: {dirError}", 8, 1544);
+                    }
+                }
+
+                await ExecuteNonQueryAsync(conn, "PRAGMA busy_timeout = 10000;", ct);
+                await ExecuteNonQueryAsync(conn, "PRAGMA foreign_keys = ON;", ct);
+
+                if (isFileBacked)
+                {
+                    await ExecuteNonQueryAsync(conn, "PRAGMA wal_checkpoint(TRUNCATE);", ct);
+                    await ExecuteNonQueryAsync(conn, "PRAGMA journal_mode = DELETE;", ct);
+                }
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "projects" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "Name" TEXT NOT NULL,
+                        "Description" TEXT NOT NULL,
+                        "SourceText" TEXT NOT NULL,
+                        "CreatedAtUtc" TEXT NOT NULL,
+                        "UpdatedAtUtc" TEXT NOT NULL
+                    );
+                    """, ct);
+
+                if (await ColumnExistsAsync(conn, "projects", "DefaultVoice", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "projects" DROP COLUMN "DefaultVoice";
+                        """, ct);
+                }
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "characters" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "ProjectId" INTEGER NOT NULL,
+                        "Name" TEXT NOT NULL,
+                        "Voice" TEXT NOT NULL,
+                        "AliasOf" TEXT NOT NULL,
+                        "PersonaDescription" TEXT NOT NULL,
+                        "SampleText" TEXT NOT NULL,
+                        "ReferenceWavPath" TEXT NOT NULL,
+                        "Notes" TEXT NOT NULL,
+                        CONSTRAINT "FK_characters_projects_ProjectId" FOREIGN KEY ("ProjectId") REFERENCES "projects" ("Id") ON DELETE CASCADE
+                    );
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_characters_ProjectId_Name"
+                    ON "characters" ("ProjectId", "Name");
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "scripts" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "ProjectId" INTEGER NULL,
+                        "Speaker" TEXT NOT NULL,
+                        "Text" TEXT NOT NULL,
+                        "Emotion" TEXT NOT NULL,
+                        "Intensity" REAL NOT NULL,
+                        "Instruct" TEXT NOT NULL,
+                        "Status" TEXT NOT NULL,
+                        "PauseAfterMs" INTEGER NULL,
+                        CONSTRAINT "FK_scripts_projects_ProjectId" FOREIGN KEY ("ProjectId") REFERENCES "projects" ("Id") ON DELETE CASCADE
+                    );
+                    """, ct);
+
+                if (!await ColumnExistsAsync(conn, "scripts", "ProjectId", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "scripts" ADD COLUMN "ProjectId" INTEGER NULL;
+                        """, ct);
+                }
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE INDEX IF NOT EXISTS "IX_scripts_ProjectId"
+                    ON "scripts" ("ProjectId");
+                    """, ct);
+
+                break;
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode is 14 or 5 or 8)
+            {
+                if (attempt >= RetryDelaysMs.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"Unable to initialize SQLite database at '{dataSource}' (SQLite error {ex.SqliteErrorCode}/{ex.SqliteExtendedErrorCode}): {ex.Message}",
+                        ex);
+                }
+
+                Trace.TraceWarning(
+                    $"SQLite error {ex.SqliteErrorCode}/{ex.SqliteExtendedErrorCode} opening '{dataSource}' (attempt {attempt + 1}/{RetryDelaysMs.Length + 1}): {ex.Message}");
+
+                if (wasClosed && conn.State != ConnectionState.Closed)
+                    await db.Database.CloseConnectionAsync();
+
+                if (isFileBacked)
+                {
+                    SqliteStorageHelper.EnsureFileWritable(dataSource);
+                    SqliteConnection.ClearAllPools();
+                }
+
+                await Task.Delay(RetryDelaysMs[attempt], ct);
+            }
+            finally
+            {
+                if (wasClosed && conn.State != ConnectionState.Closed)
+                    await db.Database.CloseConnectionAsync();
+            }
         }
 
         await MigrateLegacyOrphansAsync(db, defaultVoice, legacyAliases, legacyVoiceAssignments, ct);
@@ -96,7 +173,7 @@ public static class NovelDbInitializer
         if (orphans.Count == 0)
             return;
 
-        var effectiveDefaultVoice = string.IsNullOrWhiteSpace(defaultVoice) ? "Ryan" : defaultVoice.Trim();
+        var effectiveDefaultVoice = (defaultVoice ?? "").Trim();
         var project = await db.Projects.OrderBy(p => p.Id).FirstOrDefaultAsync(ct);
         if (project is null)
         {
@@ -105,7 +182,6 @@ public static class NovelDbInitializer
             {
                 Name = "Default Project",
                 Description = "Migrated from existing script workspace",
-                DefaultVoice = effectiveDefaultVoice,
                 SourceText = "",
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now,

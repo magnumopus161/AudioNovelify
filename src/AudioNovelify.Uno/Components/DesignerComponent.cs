@@ -1,3 +1,4 @@
+using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
@@ -9,15 +10,58 @@ namespace AudioNovelify.Uno.Components;
 
 public sealed class DesignerComponent : Component
 {
+    private static List<string> ListProjectWavs(string voicesDir)
+    {
+        if (!Directory.Exists(voicesDir))
+            return new List<string>();
+        return Directory.EnumerateFiles(voicesDir, "*.wav")
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     public override Element Render()
     {
         var services = UseContext(AppContexts.Services);
+        var projectCtx = UseContext(AppContexts.Project);
+        if (projectCtx.ActiveProject is not { } project)
+            return ReactorHelpers.NoProjectSelected("Voice Designer", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
+
+        var voicesDir = services.ProjectVoicesDir(project.Id);
         var (voiceName, setVoiceName) = UseState("custom_voice");
         var (description, setDescription) = UseState("");
         var (sampleText, setSampleText) = UseState("Hello world.");
+        var (characters, setCharacters) = UseState(new List<CharacterRow>());
+        var (assignIdx, setAssignIdx) = UseState(0);
+        var (existingWavs, setExistingWavs) = UseState(new List<string>());
         var (lastOutputPath, setLastOutputPath) = UseState("");
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
+
+        UseEffect(() =>
+        {
+            var disposed = false;
+            async Task LoadAsync()
+            {
+                try
+                {
+                    services.EnsureProjectDirs(project.Id);
+                    var loadedChars = await services.Projects.GetCharactersAsync(project.Id);
+                    var wavs = ListProjectWavs(voicesDir);
+                    if (!disposed)
+                    {
+                        setCharacters(loadedChars.ToList());
+                        setExistingWavs(wavs);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!disposed)
+                        setStatus($"Failed to load voices: {ex.Message}");
+                }
+            }
+            _ = LoadAsync();
+            return () => disposed = true;
+        }, [project.Id]);
 
         Task DesignAsync()
         {
@@ -29,42 +73,102 @@ public sealed class DesignerComponent : Component
 
             return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Designing voice...", async () =>
             {
-                var wav = await services.Tts.VoiceDesignAsync(description.Trim(), sampleText.Trim());
-                Directory.CreateDirectory(services.DesignedVoicesDir);
+                var trimmedDesc = description.Trim();
+                var trimmedSample = sampleText.Trim();
+                var wav = await services.Tts.VoiceDesignAsync(trimmedDesc, trimmedSample);
+
+                services.EnsureProjectDirs(project.Id);
                 var safeName = StoragePaths.SanitizeFileName(voiceName, "custom_voice");
-                var path = Path.Combine(services.DesignedVoicesDir, $"{safeName}.wav");
+                var path = Path.Combine(voicesDir, $"{safeName}.wav");
                 await File.WriteAllBytesAsync(path, wav);
+
+                string assignedMsg = "";
+                if (assignIdx > 0 && assignIdx <= characters.Count)
+                {
+                    var target = characters[assignIdx - 1];
+                    await services.Projects.UpsertCharacterAsync(
+                        project.Id,
+                        target.Name,
+                        target.Voice,
+                        target.AliasOf,
+                        trimmedDesc,
+                        trimmedSample,
+                        path,
+                        target.Notes);
+                    var reloadedChars = await services.Projects.GetCharactersAsync(project.Id);
+                    setCharacters(reloadedChars.ToList());
+                    projectCtx.RefreshProjects();
+                    assignedMsg = $" and assigned to {target.Name}";
+                }
+
+                setExistingWavs(ListProjectWavs(voicesDir));
                 setLastOutputPath(path);
-                setStatus($"Saved {path}.");
+                setStatus($"Saved {Path.GetFileName(path)}{assignedMsg}.");
             }, "Voice design failed");
         }
 
-        return ReactorHelpers.PageScroll("Voice Designer",
-            TextBox(voiceName, setVoiceName, placeholderText: "custom_voice", header: "Voice Name"),
+        var assignOptions = new[] { "(Don't assign)" }
+            .Concat(characters.Select(c => c.Name))
+            .ToArray();
+
+        var actions = HStack(8,
+            isBusy ? ProgressIndeterminate().Width(100) : Empty(),
+            Button("Generate Voice Reference", () => _ = DesignAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var leftFormPanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Design Reference Voice"),
+            StudioUI.Columns(12,
+                (GridSize.Star(1), TextBox(voiceName, setVoiceName, placeholderText: "custom_voice", header: "Voice Name").StudioInput()),
+                (GridSize.Px(220), VStack(6,
+                    StudioUI.FieldLabel("Assign to Character"),
+                    ComboBox(assignOptions, assignIdx, setAssignIdx).StudioInput().HAlign(HorizontalAlignment.Stretch)))),
             TextBox(description, setDescription,
                     placeholderText: "Warm baritone narrator with steady pacing",
                     header: "Voice Description")
+                .StudioInput()
                 .OnMount(el =>
                 {
                     var tb = (WinUI.TextBox)el;
                     tb.AcceptsReturn = true;
                     tb.TextWrapping = TextWrapping.Wrap;
-                    tb.MinHeight = 90;
+                    tb.MinHeight = 110;
                 }),
             TextBox(sampleText, setSampleText, header: "Sample Text")
+                .StudioInput()
                 .OnMount(el =>
                 {
                     var tb = (WinUI.TextBox)el;
                     tb.AcceptsReturn = true;
                     tb.TextWrapping = TextWrapping.Wrap;
-                    tb.MinHeight = 90;
+                    tb.MinHeight = 110;
                 }),
-            HStack(12,
-                Button("Generate Voice Reference", () => _ = DesignAsync()).MaterialFilled().IsEnabled(!isBusy),
-                isBusy ? ProgressIndeterminate().Width(120) : Empty()
-            ),
-            Material3.Label(lastOutputPath),
-            Material3.BodySecondary(status)
-        );
+            string.IsNullOrWhiteSpace(lastOutputPath) ? Empty() : StudioUI.MicroText($"Latest file: {lastOutputPath}")
+        ));
+
+        var rightFilesPanel = StudioUI.Panel(VStack(12,
+            StudioUI.Columns(8,
+                (GridSize.Star(1), StudioUI.SectionTitle("Project Voice Files")),
+                (GridSize.Auto, StudioUI.Badge($"{existingWavs.Count} files", existingWavs.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral))),
+            existingWavs.Count == 0
+                ? StudioUI.EmptyState("No designed voices yet", "Generate a reference clip on the left to save WAV files in this project.")
+                : VStack(8,
+                    ForEach(existingWavs, p =>
+                        StudioUI.ListRow(StudioUI.Columns(10,
+                            (GridSize.Auto, StudioUI.CardTitle(Path.GetFileName(p)).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Star(1), StudioUI.MicroText(p).VAlign(VerticalAlignment.Center)))).WithKey($"wav-{p}")
+                    )
+                )
+        ));
+
+        return StudioUI.ProjectWorkspacePage(
+            projectCtx,
+            project,
+            "Voice Designer",
+            "Synthesize custom reference voice clips and optionally bind them to a character.",
+            actions,
+            status,
+            StudioUI.Columns(20,
+                (GridSize.Star(1.25), leftFormPanel.VAlign(VerticalAlignment.Top)),
+                (GridSize.Star(0.9), rightFilesPanel.VAlign(VerticalAlignment.Top))));
     }
 }

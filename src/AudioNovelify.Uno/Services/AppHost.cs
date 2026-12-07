@@ -5,28 +5,49 @@ using AudioNovelify.UI;
 namespace AudioNovelify.Uno.Services;
 
 public sealed class AppHost(
-    SidecarProcess sidecar,
+    TtsGateway tts,
+    Func<TtsProviderSettings> ttsSettings,
     RenderQueue queue,
     BatchRenderer renderer,
-    NovelDbContext db,
     JobStore jobs,
     UiProgress progress,
-    string logDir) : IAsyncDisposable
+    string logDir,
+    string? startupWarning = null) : IAsyncDisposable
 {
     private readonly CancellationTokenSource _cts = new();
     private readonly string _logPath = Path.Combine(logDir, "startup.log");
     private Task _loop = Task.CompletedTask;
 
-    public string SidecarStatus { get; private set; } = "Starting sidecar...";
-    public event Action<string>? SidecarStatusChanged;
+    public string TtsStatus { get; private set; } = "Checking Cloud TTS...";
+    public event Action<string>? TtsStatusChanged;
 
     public async Task StartAsync()
     {
-        Directory.CreateDirectory(logDir);
-        await LogAsync("App started.");
+        try
+        {
+            Directory.CreateDirectory(logDir);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Failed creating log directory '{logDir}': {ex.Message}");
+        }
 
-        await db.Database.EnsureCreatedAsync(_cts.Token);
-        await jobs.ResetStuckGeneratingAsync(_cts.Token);
+        await LogAsync("App started.");
+        if (!string.IsNullOrWhiteSpace(startupWarning))
+            await LogAsync(startupWarning);
+
+        try
+        {
+            await jobs.ResetStuckGeneratingAsync(_cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await LogAsync($"Startup DB recovery warning: {ex.Message}");
+        }
 
         _loop = Task.Run(async () =>
         {
@@ -37,6 +58,7 @@ public sealed class AppHost(
             }
             catch (OperationCanceledException)
             {
+                System.Diagnostics.Trace.TraceInformation("Render loop canceled.");
             }
             catch (Exception ex)
             {
@@ -44,45 +66,65 @@ public sealed class AppHost(
             }
         }, _cts.Token);
 
+        await RefreshTtsStatusAsync(_cts.Token);
+    }
+
+    public async Task<(bool Ok, string Message)> RefreshTtsStatusAsync(CancellationToken ct = default)
+    {
         try
         {
-            SetSidecarStatus("Starting sidecar...");
-            sidecar.Start();
-            if (await sidecar.WaitForReadyAsync(tries: 10, ct: _cts.Token))
-            {
-                SetSidecarStatus("Sidecar ready (127.0.0.1:4200)");
-            }
-            else
-            {
-                await LogAsync($"Sidecar did not become ready at {sidecar.HealthUrl}.");
-                SetSidecarStatus("Sidecar offline (start engine/shim.py on :4200)");
-            }
+            var current = ttsSettings();
+            var (ok, message) = await tts.TestConnectionAsync(ct);
+            if (!ok)
+                await LogAsync($"Cloud TTS status ({current.Provider}): {message}");
+            SetTtsStatus(message);
+            return (ok, message);
         }
         catch (OperationCanceledException)
         {
+            System.Diagnostics.Trace.TraceInformation("Cloud TTS status check canceled.");
+            return (false, TtsStatus);
         }
         catch (Exception ex)
         {
-            await LogAsync($"Failed to start sidecar process: {ex.Message}");
-            SetSidecarStatus($"Sidecar offline ({ex.Message})");
+            var msg = $"Cloud TTS unreachable ({ex.Message})";
+            await LogAsync(msg);
+            SetTtsStatus(msg);
+            return (false, msg);
         }
     }
 
-    private Task LogAsync(string message) =>
-        File.AppendAllTextAsync(_logPath, $"{DateTimeOffset.UtcNow:O} {message}\n", _cts.Token);
-
-    private void SetSidecarStatus(string status)
+    private async Task LogAsync(string message)
     {
-        SidecarStatus = status;
-        SidecarStatusChanged?.Invoke(status);
+        try
+        {
+            Directory.CreateDirectory(logDir);
+            await File.AppendAllTextAsync(_logPath, $"{DateTimeOffset.UtcNow:O} {message}\n", CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Failed writing startup.log '{_logPath}': {ex.Message}");
+        }
+    }
+
+    private void SetTtsStatus(string status)
+    {
+        TtsStatus = status;
+        TtsStatusChanged?.Invoke(status);
     }
 
     public async ValueTask DisposeAsync()
     {
         queue.Complete();
         await _cts.CancelAsync();
-        try { await _loop; } catch { }
-        sidecar.Dispose();
+        try
+        {
+            await _loop;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Render loop ended during shutdown: {ex.Message}");
+        }
         _cts.Dispose();
     }
 }

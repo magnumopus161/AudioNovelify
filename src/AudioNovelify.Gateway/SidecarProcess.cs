@@ -30,7 +30,10 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
                 if (res.IsSuccessStatusCode)
                     return true;
             }
-            catch { }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                Trace.TraceWarning($"Sidecar health check failed: {ex.Message}");
+            }
             await Task.Delay(1000, ct);
         }
         return false;
@@ -46,7 +49,10 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
                 _proc.WaitForExit(5000);
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"Failed to stop sidecar process: {ex.Message}");
+        }
     }
 
     public void Dispose()

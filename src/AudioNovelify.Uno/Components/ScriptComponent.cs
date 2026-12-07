@@ -19,12 +19,49 @@ public sealed class ScriptComponent : Component
     public override Element Render()
     {
         var services = UseContext(AppContexts.Services);
-        var (bookText, setBookText) = UseState("");
+        var projectCtx = UseContext(AppContexts.Project);
+        if (projectCtx.ActiveProject is not { } project)
+            return ReactorHelpers.NoProjectSelected("Script", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
+
+        var (bookText, setBookText) = UseState(project.SourceText);
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
         var (rows, setRows) = UseState(new List<ScriptRow>());
 
-        UseEffect(() => setRows(services.Db.ScriptRows.OrderBy(r => r.Id).ToList()), []);
+        UseEffect(() =>
+        {
+            var disposed = false;
+            async Task LoadAsync()
+            {
+                try
+                {
+                    var loaded = await services.Projects.GetScriptRowsAsync(project.Id);
+                    if (!disposed)
+                        setRows(loaded.ToList());
+                }
+                catch (Exception ex)
+                {
+                    if (!disposed)
+                        setStatus($"Failed to load script: {ex.Message}");
+                }
+            }
+            _ = LoadAsync();
+            return () => disposed = true;
+        }, [project.Id]);
+
+        async Task SaveSourceTextAsync()
+        {
+            try
+            {
+                await services.Projects.SaveSourceTextAsync(project.Id, bookText);
+                projectCtx.RefreshProjects();
+                setStatus("Saved source text.");
+            }
+            catch (Exception ex)
+            {
+                setStatus($"Save text failed: {ex.Message}");
+            }
+        }
 
         async Task LoadTxtAsync(string path)
         {
@@ -32,6 +69,8 @@ public sealed class ScriptComponent : Component
             {
                 var content = await File.ReadAllTextAsync(path);
                 setBookText(content);
+                await services.Projects.SaveSourceTextAsync(project.Id, content);
+                projectCtx.RefreshProjects();
                 setStatus($"Loaded {Path.GetFileName(path)}.");
             }
             catch (Exception ex)
@@ -53,90 +92,97 @@ public sealed class ScriptComponent : Component
                 var cfg = services.Config;
                 var (sysPrompt, usrPrompt) = PromptService.Resolve(
                     cfg.AnnotatePromptPath, DefaultAnnotateSystem, DefaultAnnotateUser);
-                var annotator = new LlmScriptAnnotator(
-                    services.Http, cfg.LlmBaseUrl, cfg.LlmApiKey, cfg.LlmModel, sysPrompt, usrPrompt);
+                var annotator = new LlmScriptAnnotator(services.Llm, sysPrompt, usrPrompt);
                 var chunks = await annotator.AnnotateAsync(bookText);
 
-                services.Db.ScriptRows.RemoveRange(services.Db.ScriptRows);
-                foreach (var c in chunks)
-                {
-                    services.Db.ScriptRows.Add(new ScriptRow
-                    {
-                        Speaker = c.Speaker,
-                        Text = c.Text,
-                        Emotion = c.Emotion,
-                        Intensity = c.Intensity,
-                        Instruct = c.Instruct,
-                        Status = "pending",
-                    });
-                }
-                await services.Db.SaveChangesAsync();
-                var updated = services.Db.ScriptRows.OrderBy(r => r.Id).ToList();
-                setRows(updated);
-                setStatus($"Generated {updated.Count} chunks.");
+                services.ClearProjectWavs(project.Id);
+                var updated = await services.Projects.ReplaceScriptAsync(project.Id, chunks, bookText);
+                setRows(updated.ToList());
+                projectCtx.RefreshProjects();
+                setStatus($"Generated {updated.Count} chunks for '{project.Name}'.");
             }, "Generate failed");
         }
 
         Task ReviewAsync()
         {
-            var existing = services.Db.ScriptRows.OrderBy(r => r.Id).ToList();
-            if (existing.Count == 0)
-            {
-                setStatus("No script rows to review.");
-                return Task.CompletedTask;
-            }
-
             return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Reviewing script...", async () =>
             {
+                var existing = await services.Projects.GetScriptRowsAsync(project.Id);
+                if (existing.Count == 0)
+                {
+                    setStatus("No script rows to review.");
+                    return;
+                }
+
                 var cfg = services.Config;
                 var current = existing
                     .Select(r => new ScriptChunk(r.Id, r.Speaker, r.Text, r.Emotion, r.Intensity, r.Instruct, r.Status, r.PauseAfterMs))
                     .ToList();
-                var reviewer = new LlmScriptReviewer(services.Http, cfg.LlmBaseUrl, cfg.LlmApiKey, cfg.LlmModel);
+                var (reviewSys, _) = PromptService.Resolve(cfg.ReviewPromptPath, "", "");
+                var reviewer = new LlmScriptReviewer(
+                    services.Llm,
+                    string.IsNullOrWhiteSpace(reviewSys) ? null : reviewSys);
                 var reviewed = await reviewer.ReviewAsync(current);
-                foreach (var c in reviewed)
-                {
-                    var row = services.Db.ScriptRows.Find(c.Id);
-                    if (row is not null)
-                    {
-                        row.Emotion = c.Emotion;
-                        row.Intensity = c.Intensity;
-                        row.Instruct = c.Instruct;
-                    }
-                }
-                await services.Db.SaveChangesAsync();
-                setRows(services.Db.ScriptRows.OrderBy(r => r.Id).ToList());
+                await services.Projects.ApplyReviewedScriptAsync(project.Id, reviewed);
+                var reloaded = await services.Projects.GetScriptRowsAsync(project.Id);
+                setRows(reloaded.ToList());
+                projectCtx.RefreshProjects();
                 setStatus("Reviewed.");
             }, "Review failed");
         }
 
-        return ReactorHelpers.PageScroll("Script",
-            TextBox(bookText, setBookText, placeholderText: "Paste book text or .txt content here", header: "Book Text")
-                .OnMount(el =>
-                {
-                    var tb = (WinUI.TextBox)el;
-                    tb.AcceptsReturn = true;
-                    tb.TextWrapping = TextWrapping.Wrap;
-                    tb.MinHeight = 180;
-                }),
-            HStack(12,
-                Button("Generate Annotated Script", () => _ = GenerateAsync()).MaterialFilled().IsEnabled(!isBusy),
-                Button("Review Script", () => _ = ReviewAsync()).MaterialTonal().IsEnabled(!isBusy),
-                ReactorHelpers.BrowseFileButton("Load .txt...", path => _ = LoadTxtAsync(path), isEnabled: !isBusy),
-                isBusy ? ProgressIndeterminate().Width(120) : Empty()
-            ),
-            Material3.BodySecondary(status),
-            VStack(8,
+        var actions = HStack(8,
+            isBusy ? ProgressIndeterminate().Width(100) : Empty(),
+            ReactorHelpers.BrowseFileButton("Load .txt...", path => _ = LoadTxtAsync(path), isEnabled: !isBusy),
+            Button("Save Text", () => _ = SaveSourceTextAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Review Script", () => _ = ReviewAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Generate Annotated Script", () => _ = GenerateAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var leftPane = StudioUI.Panel(
+            StudioUI.Rows(10,
+                (GridSize.Auto, StudioUI.Columns(8,
+                    (GridSize.Star(1), StudioUI.SectionTitle("Source Text")),
+                    (GridSize.Auto, StudioUI.Badge($"{bookText.Length} chars")))),
+                (GridSize.Star(1), TextBox(bookText, setBookText, placeholderText: "Paste book text or .txt content here")
+                    .StudioInput()
+                    .VAlign(VerticalAlignment.Stretch)
+                    .OnMount(el =>
+                    {
+                        var tb = (WinUI.TextBox)el;
+                        tb.AcceptsReturn = true;
+                        tb.TextWrapping = TextWrapping.Wrap;
+                    }))));
+
+        Element chunkListContent = rows.Count == 0
+            ? StudioUI.EmptyState("No annotated chunks yet", "Paste or load book prose on the left, then click Generate Annotated Script.")
+            : StudioUI.VScroll(VStack(8,
                 ForEach(rows, r =>
-                    Material3.Card(VStack(4,
-                        HStack(8,
-                            Material3.TitleSmall(r.Speaker),
-                            Material3.Label($"[{r.Emotion}]")
-                        ),
-                        Material3.Body(r.Text)
-                    )).Padding(12).WithKey($"row-{r.Id}")
+                    StudioUI.ListRow(VStack(6,
+                        StudioUI.Columns(8,
+                            (GridSize.Star(1), StudioUI.CardTitle(r.Speaker)),
+                            (GridSize.Auto, StudioUI.Badge(r.Emotion, BadgeTone.Accent))),
+                        StudioUI.BodyText(r.Text)
+                    )).WithKey($"row-{r.Id}")
                 )
-            )
-        );
+            ));
+
+        var rightPane = StudioUI.Panel(
+            StudioUI.Rows(10,
+                (GridSize.Auto, StudioUI.Columns(8,
+                    (GridSize.Star(1), StudioUI.SectionTitle("Annotated Chunks")),
+                    (GridSize.Auto, StudioUI.Badge($"{rows.Count} chunks", rows.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral)))),
+                (GridSize.Star(1), chunkListContent)));
+
+        return StudioUI.ProjectWorkspacePage(
+            projectCtx,
+            project,
+            "Script",
+            "Annotate source prose into dialogue chunks and refine emotional delivery.",
+            actions,
+            status,
+            StudioUI.Columns(16,
+                (GridSize.Star(1), leftPane),
+                (GridSize.Star(1.15), rightPane)),
+            scrollableBody: false);
     }
 }

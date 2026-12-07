@@ -1,10 +1,50 @@
+using AudioNovelify.Core;
 using AudioNovelify.Gateway;
+using AudioNovelify.Infrastructure;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json;
 using Xunit;
 
 namespace AudioNovelify.Gateway.Tests;
 
 public sealed class BatchRendererTests
 {
+    private sealed class RecordingTtsHandler : HttpMessageHandler
+    {
+        public ConcurrentBag<(string Text, string Voice, string? ReferenceWav)> Requests { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var text = root.GetProperty("text").GetString() ?? "";
+            var voice = root.GetProperty("voice").GetString() ?? "";
+            var refWav = root.TryGetProperty("reference_wav", out var rw) && rw.ValueKind != JsonValueKind.Null
+                ? rw.GetString()
+                : null;
+            Requests.Add((text, voice, refWav));
+
+            var res = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(new byte[] { 82, 73, 70, 70 })
+            };
+            res.Content.Headers.ContentType = new("audio/wav");
+            return res;
+        }
+    }
+
+    private sealed class ProgressSpy : IRenderProgress
+    {
+        public ConcurrentBag<(int ChunkId, string Status, int Done, int Total)> Reports { get; } = new();
+
+        public void Report(int chunkId, string status, int done, int total) =>
+            Reports.Add((chunkId, status, done, total));
+    }
+
     [Fact]
     public void SubBatch_sorts_by_length_and_respects_min_size()
     {
@@ -12,5 +52,68 @@ public sealed class BatchRendererTests
         var groups = BatchRenderer.SubBatch(lens, minSize: 2, ratio: 5.0);
         Assert.Equal(2, groups.Count);
         Assert.Equal(new[] { 1, 3 }, groups[0]);
+    }
+
+    [Fact]
+    public async Task RenderPendingAsync_uses_per_character_voice_alias_and_project_wav_dir_concurrently()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "audionovelify-batch-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "novel.db");
+        var projectWavDir = Path.Combine(tempDir, "project_1", "wav");
+        var defaultWavDir = Path.Combine(tempDir, "default_wav");
+
+        try
+        {
+            var options = new DbContextOptionsBuilder<NovelDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .Options;
+            var factory = new SimpleDbContextFactory(options);
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Chapter 1", "");
+            await store.UpsertCharacterAsync(project.Id, "ELENA", "Bella", "", "", "", @"C:\refs\elena.wav");
+            await store.UpsertCharacterAsync(project.Id, "YOUNG ELENA", "", "ELENA", "", "", "");
+            await store.UpsertCharacterAsync(project.Id, "MARCUS", "Orion", "", "", "", "");
+
+            var inserted = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Line one.", "neutral", 0.5, "Calm.", "pending"),
+                new ScriptChunk(1, "YOUNG ELENA", "Line two.", "hope", 0.6, "Light.", "pending"),
+                new ScriptChunk(2, "MARCUS", "Line three.", "angry", 0.8, "Sharp.", "pending"),
+                new ScriptChunk(3, "UNKNOWN", "Line four.", "neutral", 0.2, "Quiet.", "pending"),
+            });
+
+            var handler = new RecordingTtsHandler();
+            var tts = new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200");
+            var renderer = new BatchRenderer(tts, factory, defaultWavDir);
+            var progress = new ProgressSpy();
+
+            var job = new RenderJob(
+                inserted.Select(r => r.Id).ToList(),
+                new TtsOptions("local", "auto", "English", "DefaultRyan", null),
+                ProjectId: project.Id,
+                WavDir: projectWavDir);
+
+            await renderer.RenderPendingAsync(job, progress, maxWorkers: 4);
+
+            var updatedRows = await store.GetScriptRowsAsync(project.Id);
+            Assert.All(updatedRows, r => Assert.Equal("done", r.Status));
+            Assert.All(updatedRows, r => Assert.True(File.Exists(Path.Combine(projectWavDir, $"chunk_{r.Id:D4}.wav"))));
+            Assert.False(Directory.Exists(defaultWavDir));
+            Assert.Equal(4, progress.Reports.Count);
+
+            Assert.Contains(handler.Requests, r => r.Text == "Line one." && r.Voice == "Bella" && r.ReferenceWav == @"C:\refs\elena.wav");
+            Assert.Contains(handler.Requests, r => r.Text == "Line two." && r.Voice == "Bella" && r.ReferenceWav == @"C:\refs\elena.wav");
+            Assert.Contains(handler.Requests, r => r.Text == "Line three." && r.Voice == "Orion" && r.ReferenceWav is null);
+            Assert.Contains(handler.Requests, r => r.Text == "Line four." && r.Voice == "DefaultRyan" && r.ReferenceWav is null);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, true);
+        }
     }
 }

@@ -123,32 +123,53 @@ public sealed class DatasetComponent : Component
             }, "Preview failed");
         }
 
-        return ReactorHelpers.PageScroll("Dataset Builder",
-            HStack(12,
-                TextBox(projectName, setProjectName, placeholderText: "project name", header: "Project Name").Width(220),
-                TextBox(voiceDescription, setVoiceDescription, placeholderText: "voice description", header: "Voice Description").Flex(1)
-            ),
-            HStack(12,
-                Button("Create", CreateProject).MaterialFilled().IsEnabled(!isBusy),
-                Button("Load", LoadProject).MaterialTonal().IsEnabled(!isBusy),
-                Button("Preview All", () => _ = PreviewAllAsync()).MaterialOutlined().IsEnabled(!isBusy),
-                isBusy ? ProgressIndeterminate().Width(120) : Empty()
-            ),
-            HStack(12,
-                TextBox(sampleText, setSampleText, placeholderText: "sample text", header: "Sample Text").Flex(1),
-                ComboBox(Emotions, emotionIdx, setEmotionIdx).Width(160),
-                Button("Add Sample", AddSample).MaterialTonal().VAlign(VerticalAlignment.Bottom).IsEnabled(!isBusy)
-            ),
-            Material3.BodySecondary(status),
-            VStack(8,
-                ForEach(samples, (s, idx) =>
-                    Material3.Card(HStack(12,
-                        Material3.TitleSmall(s.Emotion).Width(100),
-                        Material3.Body(s.Text).Flex(1),
-                        Material3.Label(s.AudioFile is null ? "(no audio)" : "(audio ok)")
-                    )).Padding(12).WithKey($"ds-{idx}")
+        var actions = HStack(8,
+            isBusy ? ProgressIndeterminate().Width(100) : Empty(),
+            Button("Load", LoadProject).SecondaryButton().IsEnabled(!isBusy),
+            Button("Preview All", () => _ = PreviewAllAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Create", CreateProject).PrimaryButton().IsEnabled(!isBusy));
+
+        var projectPanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Dataset Project"),
+            TextBox(projectName, setProjectName, placeholderText: "project name", header: "Project Name").StudioInput(),
+            TextBox(voiceDescription, setVoiceDescription, placeholderText: "voice description", header: "Voice Description").StudioInput()
+        ));
+
+        var addSamplePanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Add Dataset Sample"),
+            TextBox(sampleText, setSampleText, placeholderText: "sample text", header: "Sample Text").StudioInput(),
+            VStack(6,
+                StudioUI.FieldLabel("Emotion"),
+                ComboBox(Emotions, emotionIdx, setEmotionIdx).StudioInput().HAlign(HorizontalAlignment.Stretch)),
+            Button("Add Sample", AddSample).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy)
+        ));
+
+        var rightColumn = StudioUI.Panel(VStack(12,
+            StudioUI.Columns(8,
+                (GridSize.Star(1), StudioUI.SectionTitle("Dataset Samples")),
+                (GridSize.Auto, StudioUI.Badge($"{samples.Count} samples", samples.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral))),
+            samples.Count == 0
+                ? StudioUI.EmptyState("No samples yet", "Create or load a dataset project on the left, then add emotion samples.")
+                : VStack(8,
+                    ForEach(samples, (s, idx) =>
+                        StudioUI.ListRow(StudioUI.Columns(10,
+                            (GridSize.Auto, StudioUI.Badge(s.Emotion, BadgeTone.Accent)),
+                            (GridSize.Star(1), StudioUI.BodyText(s.Text).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Auto, StudioUI.Badge(
+                                s.AudioFile is null ? "No audio" : "Audio ready",
+                                s.AudioFile is null ? BadgeTone.Neutral : BadgeTone.Success))))
+                            .WithKey($"ds-{idx}")
+                    )
                 )
-            )
-        );
+        ));
+
+        return StudioUI.WorkspacePage(
+            "Dataset Builder",
+            "Curate multi-emotion speech datasets and preview audio samples.",
+            actions,
+            status,
+            StudioUI.Columns(20,
+                (GridSize.Star(0.95), VStack(16, projectPanel, addSamplePanel).VAlign(VerticalAlignment.Top)),
+                (GridSize.Star(1.25), rightColumn.VAlign(VerticalAlignment.Top))));
     }
 }

@@ -10,9 +10,9 @@ try
 {
     ReactorApp.Run<AudioNovelifyApp>(
         "AudioNovelify",
-        width: 1160,
-        height: 780,
-        configure: _ => Material3.InstallTheme());
+        width: 1280,
+        height: 840,
+        configure: _ => StudioTheme.InstallTheme());
 }
 finally
 {

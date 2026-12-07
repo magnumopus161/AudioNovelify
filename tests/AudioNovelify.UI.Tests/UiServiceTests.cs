@@ -21,28 +21,42 @@ public sealed class UiServiceTests
             var cfgPath = Path.Combine(dir, "config.json");
             var store = new ConfigurationStore(cfgPath)
             {
+                LlmProvider = "codex",
                 LlmBaseUrl = "http://localhost:8080/v1",
                 LlmApiKey = "secret-key",
-                LlmModel = "qwen-2.5",
+                LlmModel = "",
+                LlmCliPath = @"C:\tools\codex.cmd",
+                TtsProvider = "elevenlabs",
+                TtsBaseUrl = "https://api.elevenlabs.io/v1",
+                TtsApiKey = "xi-test-key",
+                TtsModel = "eleven_turbo_v2_5",
                 Voice = "Aria",
                 AnnotatePromptPath = "C:\\prompts\\annotate.txt",
                 ReviewPromptPath = "C:\\prompts\\review.txt",
                 SidecarScriptPath = "C:\\engine\\shim.py",
                 Aliases = new Dictionary<string, string> { ["ELENA_WHISPER"] = "ELENA" },
                 VoiceAssignments = new Dictionary<string, string> { ["ELENA"] = "C:\\voices\\elena.wav" },
+                ActiveProjectId = 42,
             };
             await store.SaveAsync();
 
             var reloaded = new ConfigurationStore(cfgPath);
+            Assert.Equal("codex", reloaded.LlmProvider);
             Assert.Equal("http://localhost:8080/v1", reloaded.LlmBaseUrl);
             Assert.Equal("secret-key", reloaded.LlmApiKey);
-            Assert.Equal("qwen-2.5", reloaded.LlmModel);
+            Assert.Equal("", reloaded.LlmModel);
+            Assert.Equal(@"C:\tools\codex.cmd", reloaded.LlmCliPath);
+            Assert.Equal("elevenlabs", reloaded.TtsProvider);
+            Assert.Equal("https://api.elevenlabs.io/v1", reloaded.TtsBaseUrl);
+            Assert.Equal("xi-test-key", reloaded.TtsApiKey);
+            Assert.Equal("eleven_turbo_v2_5", reloaded.TtsModel);
             Assert.Equal("Aria", reloaded.Voice);
             Assert.Equal("C:\\prompts\\annotate.txt", reloaded.AnnotatePromptPath);
             Assert.Equal("C:\\prompts\\review.txt", reloaded.ReviewPromptPath);
             Assert.Equal("C:\\engine\\shim.py", reloaded.SidecarScriptPath);
             Assert.Equal("ELENA", reloaded.Aliases["ELENA_WHISPER"]);
             Assert.Equal("C:\\voices\\elena.wav", reloaded.VoiceAssignments["ELENA"]);
+            Assert.Equal(42, reloaded.ActiveProjectId);
         }
         finally
         {
@@ -84,5 +98,15 @@ public sealed class UiServiceTests
         Assert.Equal("done", gotStatus);
         Assert.Equal(3, gotDone);
         Assert.Equal(10, gotTotal);
+    }
+
+    [Fact]
+    public void StoragePaths_project_subdirectories_are_isolated_per_project_id()
+    {
+        var root = Path.Combine("C:\\data", "projects");
+        Assert.Equal(Path.Combine(root, "project_7"), StoragePaths.ProjectRootDir(root, 7));
+        Assert.Equal(Path.Combine(root, "project_7", "wav"), StoragePaths.ProjectWavDir(root, 7));
+        Assert.Equal(Path.Combine(root, "project_7", "voices"), StoragePaths.ProjectVoicesDir(root, 7));
+        Assert.Equal(Path.Combine(root, "project_7", "exports"), StoragePaths.ProjectExportsDir(root, 7));
     }
 }

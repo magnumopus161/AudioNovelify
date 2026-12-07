@@ -1,123 +1,301 @@
+using AudioNovelify.Core;
 using AudioNovelify.Gateway;
+using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Xaml;
 using static Microsoft.UI.Reactor.Factories;
 
 namespace AudioNovelify.Uno.Components;
 
-public sealed record SpeakerDraft(string Speaker, string Voice, string AliasOf, string AssignedRefPath);
-
 public sealed class VoicesComponent : Component
 {
-    private static List<SpeakerDraft> LoadSpeakerDrafts(AudioNovelify.Uno.Services.AppServices services)
-    {
-        var defaultVoice = string.IsNullOrWhiteSpace(services.Config.Voice) ? "Ryan" : services.Config.Voice;
-        return services.Db.ScriptRows
-            .Select(r => r.Speaker)
-            .Distinct()
-            .ToList()
-            .Select(s => new SpeakerDraft(
-                s,
-                defaultVoice,
-                services.Config.Aliases.GetValueOrDefault(s, ""),
-                services.Config.VoiceAssignments.GetValueOrDefault(s, "")))
-            .ToList();
-    }
-
     public override Element Render()
     {
         var services = UseContext(AppContexts.Services);
-        var (speakers, setSpeakers) = UseState(new List<SpeakerDraft>());
+        var projectCtx = UseContext(AppContexts.Project);
+        if (projectCtx.ActiveProject is not { } project)
+            return ReactorHelpers.NoProjectSelected("Characters & Voices", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
+
+        var fallbackVoice = string.IsNullOrWhiteSpace(services.Config.Voice)
+            ? "coral"
+            : services.Config.Voice;
+        var (characters, setCharacters) = UseState(new List<CharacterRow>());
+        var (newName, setNewName) = UseState("");
+        var (newVoice, setNewVoice) = UseState("");
+        var (newAliasOf, setNewAliasOf) = UseState("");
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
 
-        UseEffect(() => setSpeakers(LoadSpeakerDrafts(services)), []);
-
-        void RefreshSpeakers()
+        UseEffect(() =>
         {
-            var fresh = LoadSpeakerDrafts(services);
-            setSpeakers(fresh);
-            setStatus(fresh.Count == 0 ? "No speakers found in script." : $"Loaded {fresh.Count} speakers.");
+            var disposed = false;
+            async Task LoadAsync()
+            {
+                try
+                {
+                    var loaded = await services.Projects.GetCharactersAsync(project.Id);
+                    if (!disposed)
+                        setCharacters(loaded.ToList());
+                }
+                catch (Exception ex)
+                {
+                    if (!disposed)
+                        setStatus($"Failed to load characters: {ex.Message}");
+                }
+            }
+            _ = LoadAsync();
+            return () => disposed = true;
+        }, [project.Id]);
+
+        void UpdateChar(int id, Action<CharacterRow> mutate)
+        {
+            var next = characters.Select(item =>
+            {
+                if (item.Id != id)
+                    return item;
+                var copy = new CharacterRow
+                {
+                    Id = item.Id,
+                    ProjectId = item.ProjectId,
+                    Name = item.Name,
+                    Voice = item.Voice,
+                    AliasOf = item.AliasOf,
+                    PersonaDescription = item.PersonaDescription,
+                    SampleText = item.SampleText,
+                    ReferenceWavPath = item.ReferenceWavPath,
+                    Notes = item.Notes,
+                };
+                mutate(copy);
+                return copy;
+            }).ToList();
+            setCharacters(next);
         }
 
-        Task GeneratePersonasAsync()
-        {
-            var current = speakers.Count == 0 ? LoadSpeakerDrafts(services) : speakers;
-            if (current.Count == 0)
+        Task SyncFromScriptAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Syncing characters from script...", async () =>
             {
-                setStatus("No speakers found in script.");
+                var synced = await services.Projects.SyncCharactersFromScriptAsync(project.Id);
+                setCharacters(synced.ToList());
+                projectCtx.RefreshProjects();
+                setStatus($"Loaded {synced.Count} characters.");
+            }, "Sync failed");
+
+        Task AddCharacterAsync()
+        {
+            if (string.IsNullOrWhiteSpace(newName))
+            {
+                setStatus("Enter a character name.");
                 return Task.CompletedTask;
             }
 
-            return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Generating personas...", async () =>
+            return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Adding character...", async () =>
             {
-                var cfg = services.Config;
-                var personaSvc = new PersonaService(services.Http, cfg.LlmBaseUrl, cfg.LlmApiKey, cfg.LlmModel);
-                var rows = services.Db.ScriptRows.ToList();
-                Directory.CreateDirectory(services.DesignedVoicesDir);
+                await services.Projects.UpsertCharacterAsync(
+                    project.Id,
+                    newName,
+                    newVoice.Trim(),
+                    newAliasOf,
+                    "",
+                    "",
+                    "");
+                var refreshed = await services.Projects.GetCharactersAsync(project.Id);
+                setCharacters(refreshed.ToList());
+                setNewName("");
+                setNewVoice("");
+                setNewAliasOf("");
+                projectCtx.RefreshProjects();
+                setStatus($"Saved character '{newName.Trim()}'.");
+            }, "Add failed");
+        }
 
-                var updated = new List<SpeakerDraft>(current.Count);
-                foreach (var item in current)
+        Task GeneratePersonasAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Generating personas...", async () =>
+            {
+                var current = characters.Count > 0
+                    ? characters
+                    : (await services.Projects.SyncCharactersFromScriptAsync(project.Id)).ToList();
+
+                if (current.Count == 0)
                 {
-                    var samples = rows.Where(r => r.Speaker == item.Speaker).Select(r => r.Text).Take(20).ToList();
-                    var persona = await personaSvc.GenerateAsync(item.Speaker, samples);
-                    var wav = await services.Tts.VoiceDesignAsync(persona.Description, persona.SampleText);
-                    var safeName = StoragePaths.SanitizeFileName(item.Speaker.ToLowerInvariant(), "speaker");
-                    var refPath = Path.Combine(services.DesignedVoicesDir, $"{safeName}.wav");
-                    await File.WriteAllBytesAsync(refPath, wav);
-                    cfg.VoiceAssignments[item.Speaker] = refPath;
-                    updated.Add(item with { AssignedRefPath = refPath });
+                    setStatus("No characters in project. Add one or generate a script first.");
+                    return;
                 }
 
-                await cfg.SaveAsync();
-                setSpeakers(updated);
-                setStatus($"Assigned {updated.Count} clone voices.");
+                var personaSvc = new PersonaService(services.Llm);
+                var scriptRows = await services.Projects.GetScriptRowsAsync(project.Id);
+                services.EnsureProjectDirs(project.Id);
+                var voicesDir = services.ProjectVoicesDir(project.Id);
+
+                var updated = new List<CharacterRow>(current.Count);
+                var generatedCount = 0;
+
+                foreach (var ch in current)
+                {
+                    if (!string.IsNullOrWhiteSpace(ch.AliasOf))
+                    {
+                        updated.Add(ch);
+                        continue;
+                    }
+
+                    var samples = scriptRows
+                        .Where(r => string.Equals(r.Speaker, ch.Name, StringComparison.OrdinalIgnoreCase))
+                        .Select(r => r.Text)
+                        .Take(20)
+                        .ToList();
+                    var persona = await personaSvc.GenerateAsync(ch.Name, samples);
+                    var sampleText = string.IsNullOrWhiteSpace(persona.SampleText)
+                        ? $"Hello, I am {ch.Name}."
+                        : persona.SampleText;
+                    var wav = await services.Tts.VoiceDesignAsync(persona.Description, sampleText);
+                    var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
+                    var refPath = Path.Combine(voicesDir, $"{safeName}.wav");
+                    await File.WriteAllBytesAsync(refPath, wav);
+
+                    updated.Add(new CharacterRow
+                    {
+                        Id = ch.Id,
+                        ProjectId = ch.ProjectId,
+                        Name = ch.Name,
+                        Voice = ch.Voice,
+                        AliasOf = ch.AliasOf,
+                        PersonaDescription = persona.Description,
+                        SampleText = sampleText,
+                        ReferenceWavPath = refPath,
+                        Notes = ch.Notes,
+                    });
+                    generatedCount++;
+                }
+
+                await services.Projects.SaveCharactersAsync(project.Id, updated);
+                var reloaded = await services.Projects.GetCharactersAsync(project.Id);
+                setCharacters(reloaded.ToList());
+                projectCtx.RefreshProjects();
+                setStatus($"Generated {generatedCount} character voice personas.");
             }, "Persona generation failed");
-        }
 
-        async Task SaveAsync()
-        {
-            try
+        Task DesignForCharacterAsync(CharacterRow ch) =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, $"Designing voice for {ch.Name}...", async () =>
             {
-                var firstVoice = speakers.Select(s => s.Voice).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
-                if (!string.IsNullOrWhiteSpace(firstVoice))
-                    services.Config.Voice = firstVoice.Trim();
+                var desc = string.IsNullOrWhiteSpace(ch.PersonaDescription)
+                    ? $"{ch.Name} speaking voice"
+                    : ch.PersonaDescription.Trim();
+                var sample = string.IsNullOrWhiteSpace(ch.SampleText)
+                    ? $"Hello, I am {ch.Name}."
+                    : ch.SampleText.Trim();
+                var wav = await services.Tts.VoiceDesignAsync(desc, sample);
+                services.EnsureProjectDirs(project.Id);
+                var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
+                var refPath = Path.Combine(services.ProjectVoicesDir(project.Id), $"{safeName}.wav");
+                await File.WriteAllBytesAsync(refPath, wav);
 
-                services.Config.Aliases = speakers
-                    .Where(s => !string.IsNullOrWhiteSpace(s.AliasOf))
-                    .ToDictionary(s => s.Speaker, s => s.AliasOf.Trim());
-                await services.Config.SaveAsync();
-                setStatus("Saved.");
-            }
-            catch (Exception ex)
+                await services.Projects.UpsertCharacterAsync(
+                    project.Id,
+                    ch.Name,
+                    ch.Voice,
+                    ch.AliasOf,
+                    desc,
+                    sample,
+                    refPath,
+                    ch.Notes);
+                var reloaded = await services.Projects.GetCharactersAsync(project.Id);
+                setCharacters(reloaded.ToList());
+                projectCtx.RefreshProjects();
+                setStatus($"Saved designed voice for {ch.Name}.");
+            }, "Design voice failed");
+
+        Task SaveAllAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Saving characters...", async () =>
             {
-                setStatus($"Save failed: {ex.Message}");
-            }
-        }
+                await services.Projects.SaveCharactersAsync(project.Id, characters);
+                var reloaded = await services.Projects.GetCharactersAsync(project.Id);
+                setCharacters(reloaded.ToList());
+                projectCtx.RefreshProjects();
+                setStatus($"Saved {reloaded.Count} characters.");
+            }, "Save failed");
 
-        return ReactorHelpers.PageScroll("Voices",
-            HStack(12,
-                Button("Generate Personas", () => _ = GeneratePersonasAsync()).MaterialFilled().IsEnabled(!isBusy),
-                Button("Save Voices", () => _ = SaveAsync()).MaterialTonal().IsEnabled(!isBusy),
-                Button("Refresh Speakers", RefreshSpeakers).MaterialOutlined().IsEnabled(!isBusy),
-                isBusy ? ProgressIndeterminate().Width(120) : Empty()
-            ),
-            Material3.BodySecondary(status),
-            VStack(8,
-                ForEach(speakers, item =>
-                    Material3.Card(HStack(12,
-                        Material3.TitleSmall(item.Speaker).Width(150),
-                        TextBox(item.Voice, v =>
-                            setSpeakers(speakers.Select(s => s.Speaker == item.Speaker ? s with { Voice = v } : s).ToList()),
-                            header: "Voice").Width(180),
-                        TextBox(item.AliasOf, a =>
-                            setSpeakers(speakers.Select(s => s.Speaker == item.Speaker ? s with { AliasOf = a } : s).ToList()),
-                            placeholderText: "(none)", header: "Alias of").Width(180),
-                        Material3.Label(item.AssignedRefPath).Flex(1)
-                    )).Padding(12).WithKey($"spk-{item.Speaker}")
-                )
-            )
-        );
+        Task DeleteCharacterAsync(int characterId) =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Deleting character...", async () =>
+            {
+                await services.Projects.DeleteCharacterAsync(project.Id, characterId);
+                var reloaded = await services.Projects.GetCharactersAsync(project.Id);
+                setCharacters(reloaded.ToList());
+                projectCtx.RefreshProjects();
+                setStatus("Deleted character.");
+            }, "Delete failed");
+
+        var profiles = characters
+            .Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))
+            .ToList();
+
+        var actions = HStack(8,
+            isBusy ? ProgressIndeterminate().Width(100) : Empty(),
+            Button("Sync from Script", () => _ = SyncFromScriptAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Save All", () => _ = SaveAllAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Generate Personas", () => _ = GeneratePersonasAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var addPanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Add Character"),
+            StudioUI.Columns(12,
+                (GridSize.Star(1.4), TextBox(newName, setNewName, placeholderText: "e.g. ELENA", header: "Name").StudioInput()),
+                (GridSize.Star(1), TextBox(newVoice, setNewVoice, placeholderText: fallbackVoice, header: "Voice").StudioInput()),
+                (GridSize.Star(1), TextBox(newAliasOf, setNewAliasOf, placeholderText: "(none)", header: "Alias of").StudioInput()),
+                (GridSize.Auto, Button("Add Character", () => _ = AddCharacterAsync())
+                    .PrimaryButton()
+                    .VAlign(VerticalAlignment.Bottom)
+                    .IsEnabled(!isBusy)))
+        ));
+
+        Element charactersSection = characters.Count == 0
+            ? StudioUI.EmptyState("No characters configured", "Add a character above or click Sync from Script after annotating.")
+            : VStack(10,
+                ForEach(characters, c =>
+                {
+                    var resolved = CharacterVoiceResolver.Resolve(c.Name, profiles, fallbackVoice);
+                    var resolvedSummary = string.IsNullOrWhiteSpace(resolved.ReferenceWavPath)
+                        ? $"Effective voice: {resolved.Voice}"
+                        : $"Effective voice: {resolved.Voice} | Ref: {Path.GetFileName(resolved.ReferenceWavPath)}";
+
+                    return StudioUI.ListRow(VStack(10,
+                        StudioUI.Columns(10,
+                            (GridSize.Auto, StudioUI.CardTitle(c.Name).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Star(1), StudioUI.Badge(resolvedSummary, BadgeTone.Accent).HAlign(HorizontalAlignment.Left)),
+                            (GridSize.Auto, Button("Delete", () => _ = DeleteCharacterAsync(c.Id)).DangerButton().IsEnabled(!isBusy))),
+                        StudioUI.Divider(),
+                        StudioUI.Columns(12,
+                            (GridSize.Px(170), TextBox(c.Voice, v => UpdateChar(c.Id, x => x.Voice = v),
+                                placeholderText: fallbackVoice, header: "Voice").StudioInput()),
+                            (GridSize.Px(170), TextBox(c.AliasOf, a => UpdateChar(c.Id, x => x.AliasOf = a),
+                                placeholderText: "(none)", header: "Alias of").StudioInput()),
+                            (GridSize.Star(1), TextBox(c.PersonaDescription, d => UpdateChar(c.Id, x => x.PersonaDescription = d),
+                                placeholderText: "Voice persona description", header: "Persona Description").StudioInput())),
+                        StudioUI.Columns(8,
+                            (GridSize.Star(1), TextBox(c.ReferenceWavPath, p => UpdateChar(c.Id, x => x.ReferenceWavPath = p),
+                                placeholderText: "(optional reference .wav)", header: "Reference WAV").StudioInput()),
+                            (GridSize.Auto, ReactorHelpers.BrowseFileButton("Browse...",
+                                p => UpdateChar(c.Id, x => x.ReferenceWavPath = p),
+                                isEnabled: !isBusy).VAlign(VerticalAlignment.Bottom)),
+                            (GridSize.Auto, Button("Design WAV", () => _ = DesignForCharacterAsync(c))
+                                .SecondaryButton()
+                                .VAlign(VerticalAlignment.Bottom)
+                                .IsEnabled(!isBusy)))
+                    )).WithKey($"char-{c.Id}");
+                })
+            );
+
+        return StudioUI.ProjectWorkspacePage(
+            projectCtx,
+            project,
+            "Characters & Voices",
+            "Assign voices, aliases, and reference WAV clones per character.",
+            actions,
+            status,
+            VStack(16,
+                addPanel,
+                StudioUI.Columns(8,
+                    (GridSize.Star(1), StudioUI.SectionTitle("Cast & Voice Assignments")),
+                    (GridSize.Auto, StudioUI.Badge($"{characters.Count} characters"))),
+                charactersSection));
     }
 }

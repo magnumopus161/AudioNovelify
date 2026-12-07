@@ -1,110 +1,181 @@
 using AudioNovelify.Core;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.UI;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Xaml;
 using static Microsoft.UI.Reactor.Factories;
 
 namespace AudioNovelify.Uno.Components;
 
 public sealed class ResultComponent : Component
 {
-    private static List<(ScriptRow Row, string Wav)> OrderedWavs(AudioNovelify.Uno.Services.AppServices services) =>
-        services.Db.ScriptRows
-            .OrderBy(r => r.Id)
-            .ToList()
-            .Select(r => (Row: r, Wav: Path.Combine(services.WavDir, $"chunk_{r.Id:D4}.wav")))
+    private static async Task<List<(ScriptRow Row, string Wav)>> LoadOrderedWavsAsync(
+        AudioNovelify.Uno.Services.AppServices services,
+        int projectId)
+    {
+        var wavDir = services.ProjectWavDir(projectId);
+        var rows = await services.Projects.GetScriptRowsAsync(projectId);
+        return rows
+            .Select(r => (Row: r, Wav: Path.Combine(wavDir, $"chunk_{r.Id:D4}.wav")))
             .Where(p => File.Exists(p.Wav))
             .ToList();
+    }
 
     public override Element Render()
     {
         var services = UseContext(AppContexts.Services);
+        var projectCtx = UseContext(AppContexts.Project);
+        if (projectCtx.ActiveProject is not { } project)
+            return ReactorHelpers.NoProjectSelected("Result", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
+
         var (renderedCount, setRenderedCount) = UseState(0);
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
 
-        UseEffect(() => setRenderedCount(OrderedWavs(services).Count), []);
-
-        void Refresh() => setRenderedCount(OrderedWavs(services).Count);
-
-        Task MergeAsync()
+        UseEffect(() =>
         {
-            var pairs = OrderedWavs(services);
-            setRenderedCount(pairs.Count);
-            if (pairs.Count == 0)
+            var disposed = false;
+            async Task LoadCountAsync()
             {
-                setStatus("No rendered audio yet.");
-                return Task.CompletedTask;
+                try
+                {
+                    var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                    if (!disposed)
+                        setRenderedCount(pairs.Count);
+                }
+                catch (Exception ex)
+                {
+                    if (!disposed)
+                        setStatus($"Failed to load rendered audio count: {ex.Message}");
+                }
             }
+            _ = LoadCountAsync();
+            return () => disposed = true;
+        }, [project.Id]);
 
-            return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Merging audio...", async () =>
+        async Task RefreshAsync()
+        {
+            var pairs = await LoadOrderedWavsAsync(services, project.Id);
+            setRenderedCount(pairs.Count);
+        }
+
+        var safeName = StoragePaths.SanitizeFileName(project.Name, $"project_{project.Id}");
+        var exportsDir = services.ProjectExportsDir(project.Id);
+
+        Task MergeAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Merging audio...", async () =>
             {
-                Directory.CreateDirectory(services.WavDir);
+                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                setRenderedCount(pairs.Count);
+                if (pairs.Count == 0)
+                {
+                    setStatus("No rendered audio yet.");
+                    return;
+                }
+
+                services.EnsureProjectDirs(project.Id);
                 var chunks = pairs.Select(p => new ScriptChunk(
                     p.Row.Id, p.Row.Speaker, p.Row.Text, p.Row.Emotion,
                     p.Row.Intensity, p.Row.Instruct, p.Row.Status, p.Row.PauseAfterMs)).ToList();
-                var outPath = Path.Combine(services.WavDir, "audiobook.wav");
+                var outPath = Path.Combine(exportsDir, $"{safeName}.wav");
                 await Task.Run(() => AudioMerger.CombineWithPauses(
                     pairs.Select(p => p.Wav).ToList(), chunks, outPath));
                 setStatus($"Merged to {outPath}.");
             }, "Merge failed");
-        }
 
-        Task ExportM4bAsync()
-        {
-            var pairs = OrderedWavs(services);
-            setRenderedCount(pairs.Count);
-            if (pairs.Count == 0)
+        Task ExportM4bAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting M4B...", async () =>
             {
-                setStatus("No rendered audio yet.");
-                return Task.CompletedTask;
-            }
+                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                setRenderedCount(pairs.Count);
+                if (pairs.Count == 0)
+                {
+                    setStatus("No rendered audio yet.");
+                    return;
+                }
 
-            return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting M4B...", async () =>
-            {
+                var mergedWav = Path.Combine(exportsDir, $"{safeName}.wav");
+                if (!File.Exists(mergedWav))
+                {
+                    setStatus("Run Merge All first.");
+                    return;
+                }
+
+                services.EnsureProjectDirs(project.Id);
                 var chapters = pairs.Select(p => ($"Chunk {p.Row.Id}", TimeSpan.Zero)).ToList();
-                var outPath = Path.Combine(services.WavDir, "audiobook.m4b");
-                await AudiobookExporter.ToM4bAsync(Path.Combine(services.WavDir, "audiobook.wav"), chapters, outPath);
+                var outPath = Path.Combine(exportsDir, $"{safeName}.m4b");
+                await AudiobookExporter.ToM4bAsync(mergedWav, chapters, outPath);
                 setStatus($"Exported {outPath}.");
             }, "M4B failed (is ffmpeg on PATH?)");
-        }
 
-        void ExportAudacity()
-        {
-            var pairs = OrderedWavs(services);
-            setRenderedCount(pairs.Count);
-            if (pairs.Count == 0)
+        Task ExportAudacityAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting Audacity package...", async () =>
             {
-                setStatus("No rendered audio yet.");
-                return;
-            }
+                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                setRenderedCount(pairs.Count);
+                if (pairs.Count == 0)
+                {
+                    setStatus("No rendered audio yet.");
+                    return;
+                }
 
-            try
-            {
-                Directory.CreateDirectory(services.WavDir);
+                services.EnsureProjectDirs(project.Id);
                 var map = pairs.GroupBy(p => p.Row.Speaker)
-                    .ToDictionary(g => g.Key, g => g.First().Wav);
+                    .ToDictionary(g => StoragePaths.SanitizeFileName(g.Key, "speaker"), g => g.First().Wav);
                 var labels = pairs.Select(p => (p.Row.Speaker, 0, p.Row.Text)).ToList();
-                var outPath = Path.Combine(services.WavDir, "audacity_export.zip");
-                AudiobookExporter.WriteAudacityPackage(map, labels, outPath);
+                var outPath = Path.Combine(exportsDir, $"{safeName}_audacity.zip");
+                await Task.Run(() => AudiobookExporter.WriteAudacityPackage(map, labels, outPath));
                 setStatus($"Exported {outPath}.");
-            }
-            catch (Exception ex)
-            {
-                setStatus($"Audacity export failed: {ex.Message}");
-            }
-        }
+            }, "Audacity export failed");
 
-        return ReactorHelpers.PageScroll("Result",
-            Material3.BodySecondary($"{renderedCount} rendered chunks available."),
-            HStack(12,
-                Button("Merge All", () => _ = MergeAsync()).MaterialFilled().IsEnabled(!isBusy),
-                Button("Export M4B", () => _ = ExportM4bAsync()).MaterialTonal().IsEnabled(!isBusy),
-                Button("Export Audacity", ExportAudacity).MaterialTonal().IsEnabled(!isBusy),
-                Button("Refresh", Refresh).MaterialOutlined().IsEnabled(!isBusy),
-                isBusy ? ProgressIndeterminate().Width(120) : Empty()
-            ),
-            Material3.BodySecondary(status)
-        );
+        var actions = HStack(8,
+            isBusy ? ProgressIndeterminate().Width(100) : Empty(),
+            Button("Refresh", () => _ = RefreshAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Merge All", () => _ = MergeAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var summaryPanel = StudioUI.Panel(StudioUI.Columns(12,
+            (GridSize.Star(1), VStack(4,
+                StudioUI.SectionTitle("Rendered Output Summary"),
+                StudioUI.MicroText($"Exports directory: {exportsDir}"))),
+            (GridSize.Auto, StudioUI.Badge($"{renderedCount} chunks ready", renderedCount > 0 ? BadgeTone.Success : BadgeTone.Neutral))));
+
+        Element ExportCard(string title, string stepLabel, BadgeTone badgeTone, string description, Element actionBtn) =>
+            StudioUI.Panel(StudioUI.Rows(10,
+                (GridSize.Auto, StudioUI.Columns(8,
+                    (GridSize.Star(1), StudioUI.CardTitle(title)),
+                    (GridSize.Auto, StudioUI.Badge(stepLabel, badgeTone)))),
+                (GridSize.Star(1), StudioUI.MutedText(description)),
+                (GridSize.Auto, actionBtn)));
+
+        var pipelineCards = StudioUI.Columns(14,
+            (GridSize.Star(1), ExportCard(
+                "Master WAV",
+                "Step 1",
+                BadgeTone.Accent,
+                "Concatenate all rendered chunks with chapter pause timings into a single lossless master track.",
+                Button("Merge All", () => _ = MergeAsync()).PrimaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))),
+            (GridSize.Star(1), ExportCard(
+                "Audiobook M4B",
+                "Step 2",
+                BadgeTone.Neutral,
+                "Package the merged WAV into a chaptered AAC M4B audiobook file via ffmpeg.",
+                Button("Export M4B", () => _ = ExportM4bAsync()).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))),
+            (GridSize.Star(1), ExportCard(
+                "Audacity Bundle",
+                "Step 2",
+                BadgeTone.Neutral,
+                "Bundle per-speaker WAV stems with label tracks and a project.lof archive for editing.",
+                Button("Export Audacity", () => _ = ExportAudacityAsync()).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))));
+
+        return StudioUI.ProjectWorkspacePage(
+            projectCtx,
+            project,
+            "Result",
+            "Merge rendered chunks into WAV, package M4B chapters, or export an Audacity bundle.",
+            actions,
+            status,
+            VStack(16, summaryPanel, pipelineCards),
+            maxWidth: 1000);
     }
 }

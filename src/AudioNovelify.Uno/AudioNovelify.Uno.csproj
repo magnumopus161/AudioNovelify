@@ -9,10 +9,9 @@
     <ApplicationId>com.audionovelify.app</ApplicationId>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
-    <Description>AudioNovelify desktop studio powered by Uno Platform, Uno Material (Material 3), and Microsoft.UI.Reactor.</Description>
+    <Description>AudioNovelify desktop studio powered by Uno Platform and Microsoft.UI.Reactor with custom component styles.</Description>
 
     <UnoFeatures>
-      Material;
       Reactor;
     </UnoFeatures>
   </PropertyGroup>
@@ -21,8 +20,5 @@
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
     <ProjectReference Include="..\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
     <ProjectReference Include="..\AudioNovelify.UI\AudioNovelify.UI.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <None Include="..\..\engine\shim.py" Link="engine\shim.py" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\engine\shim.py')" />
   </ItemGroup>
 </Project>

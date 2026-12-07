@@ -1,29 +1,32 @@
-# AudioNovelify Uno Platform + Reactor + Uno Material (Material 3) — build & verification record
+# AudioNovelify Uno Platform + Reactor Desktop (Custom Studio UI + Cloud TTS API) — build & verification record
 
 Date: 2026-12-07
 .NET SDK: 10.0.401
 Uno.Sdk: 7.0.22 (TargetFramework: net10.0-desktop / Skia Desktop)
-Design System: Uno Material 3 via <UnoFeatures>Material;Reactor;</UnoFeatures> (Uno.Material.WinUI 9.0.1, Uno.Themes.WinUI 9.0.1, Uno.Fonts.Roboto 2.10.1)
-UI Framework: Uno.Microsoft.UI.Reactor 0.1.1 (pure C# declarative MVU, zero XAML; initializes Uno.Material.WinUI.GlobalStaticResources before merging MaterialTheme)
+Design System: Custom pure-C# Studio UI (StudioTheme + StudioUI) with Dark Studio default & Light mode toggle, custom sidebar shell, and WinUI lightweight control brush overrides (no Uno Material)
+TTS Engine: Direct Cloud TTS API via TtsGateway (OpenAI-compatible /audio/speech + ElevenLabs /text-to-speech & /text-to-voice/design), configured in Setup with Test TTS Connection (no automatic local Python sidecar)
+UI Framework: Uno.Microsoft.UI.Reactor 0.1.1 (pure C# declarative MVU via <UnoFeatures>Reactor;</UnoFeatures>, zero XAML)
 
-Build commands:
-  dotnet build AudioNovelify.sln -c Debug
+Code hygiene (slopwatch 0.5.0):
+  dotnet C:\Users\nguye\.dotnet\tools\.store\slopwatch.cmd\0.5.0\slopwatch.cmd\0.5.0\tools\net8.0\any\Slopwatch.Cmd.dll analyze -d . --min-severity info --fail-on warning --stats
+Result: PASS (0 issues across 83 files, .slopwatch/baseline.json has 0 entries).
+
+Build command:
   dotnet build AudioNovelify.sln -c Release
-Result: SUCCEEDED (0 errors in Debug and Release).
+Result: SUCCEEDED (0 Warning(s), 0 Error(s)).
 
 Automated tests:
   dotnet test AudioNovelify.sln -c Release --no-build -- RunConfiguration.DotNetHostPath="C:\Program Files\dotnet\dotnet.exe"
-Result: 30/30 PASS (Core 9, Gateway 11, Infrastructure 2, UI 8).
+Result: 48/48 PASS (Core 12, Gateway 18, Infrastructure 9, UI 9).
 
 Publish command:
   dotnet publish src/AudioNovelify.Uno/AudioNovelify.Uno.csproj -f net10.0-desktop -c Release
-Result: SUCCEEDED (0 errors), output at src/AudioNovelify.Uno/bin/Release/net10.0-desktop/publish/ (bundles Uno.Material.WinUI.dll, Uno.Themes.WinUI.dll, Uno.Fonts.Roboto.dll, Reactor.dll, and engine/shim.py).
+Result: SUCCEEDED (0 errors), output at src/AudioNovelify.Uno/bin/Release/net10.0-desktop/publish/ (no Uno.Material assemblies, no bundled engine/shim.py).
 
 Smoke boot:
   dotnet src/AudioNovelify.Uno/bin/Release/net10.0-desktop/publish/AudioNovelify.Uno.dll (6s)
-  dotnet src/AudioNovelify.Uno/bin/Debug/net10.0-desktop/AudioNovelify.Uno.dll (5s)
-Result: PASS — both Release publish and Debug stayed running cleanly with 0 stdout/stderr errors and wrote App started entries to %LocalAppData%\AudioNovelify\startup.log.
-Note: Direct .exe apphosts (testhost.exe) hit 0xC0000142 in this non-interactive tool shell environment, whereas launching via dotnet.exe runs cleanly.
+Result: PASS — ALIVE=True, CHILD_PYTHON=0, STDOUT/STDERR empty, appended Cloud TTS readiness check to %LocalAppData%\AudioNovelify\startup.log.
+Note: Direct .exe apphosts (testhost.exe) hit 0xC0000142 in non-interactive tool shells; launching via dotnet.exe runs cleanly.
 
 Run locally:
   dotnet run --project src/AudioNovelify.Uno/AudioNovelify.Uno.csproj -f net10.0-desktop

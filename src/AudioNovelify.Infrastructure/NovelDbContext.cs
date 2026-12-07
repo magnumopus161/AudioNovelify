@@ -7,7 +7,6 @@ public sealed class ProjectRow
     public int Id { get; set; }
     public string Name { get; set; } = "";
     public string Description { get; set; } = "";
-    public string DefaultVoice { get; set; } = "Ryan";
     public string SourceText { get; set; } = "";
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
