@@ -16,6 +16,7 @@
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\OutputPlan.cs" Link="Linked\OutputPlan.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\SceneImageProvider.cs" Link="Linked\SceneImageProvider.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\SectionAnnotationRunner.cs" Link="Linked\SectionAnnotationRunner.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\SrtExportPlanner.cs" Link="Linked\SrtExportPlanner.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AudioNovelify.UI\AudioNovelify.UI.csproj" />

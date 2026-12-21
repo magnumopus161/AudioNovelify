@@ -5,7 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AudioNovelify.Gateway.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\AudioNovelify.CostStudio\AudioNovelify.CostStudio.csproj" />
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

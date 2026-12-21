@@ -105,14 +105,16 @@ public sealed class ScriptComponent : Component
                     ? $"{customSys.Trim()}\n\n{customUsr.Trim()}"
                     : string.IsNullOrWhiteSpace(customUsr) ? null : customUsr.Trim();
 
-                // Per-section annotation with sliding-window scene state; each section is
-                // one LLM call with defensive parsing and a punctuation-based pause prefill.
+                // Per-section annotation with sliding-window scene state; each section runs
+                // the deterministic attribution-first parser and only sends the needs-llm
+                // subset to the LLM (cfg.UseFullLlmAnnotation restores full-section calls).
                 var runner = new SectionAnnotationRunner(services.Llm);
                 var result = await runner.AnnotateAsync(
                     bookText,
                     AnnotationStudio.AnnotationPromptBuilder.DefaultSystemPrompt,
                     preamble,
-                    p => setStatus($"Annotating scene {p.Done} of {p.Total}..."));
+                    p => setStatus($"Annotating scene {p.Done} of {p.Total}..."),
+                    useFullLlm: cfg.UseFullLlmAnnotation);
 
                 // Catastrophic fallback: if no section produced chunks, retry the
                 // legacy whole-book single-shot path before giving up.
@@ -143,7 +145,13 @@ public sealed class ScriptComponent : Component
                     : result.FailedSectionCount > 0
                         ? $" ({result.FailedSectionCount} section(s) fell back to unannotated chunks)"
                         : "";
-                setStatus($"Generated {updated.Count} chunks for '{project.Name}' across {result.SectionCount} scene(s).{notes}");
+                var attribution = result.Stats.UsedDeterministicRouting
+                    ? " " + result.Stats.ToStatusNote()
+                    : "";
+                services.LogError(
+                    $"Annotation run [project={project.Id}]: {result.SectionCount} sections, "
+                    + $"{result.Chunks.Count} chunks, {attribution.Trim()}, fullLlm={cfg.UseFullLlmAnnotation}.");
+                setStatus($"Generated {updated.Count} chunks for '{project.Name}' across {result.SectionCount} scene(s).{notes}{attribution}");
             }, "Generate failed");
         }
 

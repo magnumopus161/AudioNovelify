@@ -242,6 +242,31 @@ public sealed class ResultComponent : Component
                 setStatus($"Merged to {outPath}.");
             }, "Merge failed");
 
+        Task ExportSrtAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting subtitles (SRT)...", async () =>
+            {
+                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                setRenderedCount(pairs.Count);
+                if (pairs.Count == 0)
+                {
+                    setStatus("No rendered audio yet.");
+                    return;
+                }
+
+                services.EnsureProjectDirs(project.Id);
+                var chunks = pairs.Select(p => new ScriptChunk(
+                    p.Row.Id, p.Row.Speaker, p.Row.Text, p.Row.Emotion,
+                    p.Row.Intensity, p.Row.Instruct, p.Row.Status, p.Row.PauseAfterMs)).ToList();
+                var clips = ToClips(pairs);
+                // Measured durations from the rendered wavs (file-size estimate, same
+                // contract as the merge/mix path); predicted default only when a file is missing.
+                var durations = AudioNovelify.Uno.Services.OutputPlan.ComputeDurationsMs(clips);
+                var srt = AudioNovelify.Uno.Services.SrtExportPlanner.BuildSrt(chunks, durations);
+                var outPath = Path.Combine(exportsDir, $"{safeName}.srt");
+                await File.WriteAllBytesAsync(outPath, SrtWriter.ToUtf8Bytes(srt));
+                setStatus($"Exported subtitles to {outPath}.");
+            }, "SRT export failed");
+
         Task ExportM4bAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting M4B...", async () =>
             {
@@ -292,6 +317,7 @@ public sealed class ResultComponent : Component
             Button("Refresh", () => _ = RefreshAsync()).SecondaryButton().IsEnabled(!isBusy),
             Button("Merge All", () => _ = MergeAsync()).PrimaryButton().IsEnabled(!isBusy),
             Button("Mix with BGM", () => _ = MixAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Export subtitles (SRT)", () => _ = ExportSrtAsync()).SecondaryButton().IsEnabled(!isBusy),
             Button("Export video (MP4)", () => _ = ExportVideoAsync()).SecondaryButton().IsEnabled(!isBusy));
 
         var summaryPanel = StudioUI.Panel(StudioUI.Columns(12,
@@ -322,6 +348,12 @@ public sealed class ResultComponent : Component
                 "Mix the rendered chunks with background music from the BGM library (voice-only when cues or assets are missing). Writes {name}_mixed.wav next to the merge.",
                 Button("Mix with BGM", () => _ = MixAsync()).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))),
             (GridSize.Star(1), ExportCard(
+                "Subtitles (SRT)",
+                "Step 1c",
+                BadgeTone.Neutral,
+                "Speaker-labelled .srt sidecar beside the merged audio, timed from the rendered wav durations and the same pause rules as the merge.",
+                Button("Export subtitles (SRT)", () => _ = ExportSrtAsync()).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))),
+            (GridSize.Star(1), ExportCard(
                 "Audiobook M4B",
                 "Step 2",
                 BadgeTone.Neutral,
@@ -344,7 +376,7 @@ public sealed class ResultComponent : Component
             projectCtx,
             project,
             "Result",
-            "Merge rendered chunks into WAV, mix BGM, package M4B chapters, export a video slideshow, or export an Audacity bundle.",
+            "Merge rendered chunks into WAV, mix BGM, package M4B chapters, export subtitles, a video slideshow, or an Audacity bundle.",
             actions,
             status,
             VStack(16, summaryPanel, pipelineCards),

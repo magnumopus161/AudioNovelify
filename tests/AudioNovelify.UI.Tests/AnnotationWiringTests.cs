@@ -66,8 +66,10 @@ public sealed class AnnotationWiringTests
         var fake = new FakeLlm((_, prompt) => SimpleSceneJson(
             prompt.Contains("SCENE TEXT:\nChapter 2") ? "Lan spoke." : "Minh waited."));
 
+        // Full-LLM path: this fixture asserts the legacy per-section flow shape
+        // (one call per section, full scene text in every prompt).
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync(book, "sys");
+        var result = await runner.AnnotateAsync(book, "sys", null, null, useFullLlm: true);
 
         Assert.Equal(2, fake.Prompts.Count);
         Assert.Equal(2, result.SectionCount);
@@ -88,8 +90,9 @@ public sealed class AnnotationWiringTests
                 ? SceneJson("Lan arrived.", scene: scene2)
                 : SceneJson("Minh waited.", scene: scene1));
 
+        // Full-LLM path: the sliding-window contract belongs to the full-section flow.
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync(book, "sys");
+        var result = await runner.AnnotateAsync(book, "sys", null, null, useFullLlm: true);
 
         var secondPrompt = fake.Prompts[1];
         // Scene 1's summary must appear in scene 2's prompt (sliding window).
@@ -113,7 +116,7 @@ public sealed class AnnotationWiringTests
         var seen = new List<AnnotationProgress>();
 
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync(book, "sys", onProgress: p => seen.Add(p));
+        var result = await runner.AnnotateAsync(book, "sys", onProgress: p => seen.Add(p), useFullLlm: true);
 
         Assert.Equal(3, seen.Count);
         Assert.Equal(new AnnotationProgress(1, 3), seen[0]);
@@ -142,7 +145,7 @@ public sealed class AnnotationWiringTests
             SceneJson("Wait here... okay?", emotion: "tense")); // no pause_ms in JSON
 
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync("One scene.", "sys");
+        var result = await runner.AnnotateAsync("One scene.", "sys", null, null, useFullLlm: true);
 
         var chunk = Assert.Single(result.Chunks);
         // Last cue is the sentence-final '?' after the ellipsis run: 450ms x1.15 tense = 518.
@@ -155,7 +158,7 @@ public sealed class AnnotationWiringTests
         var fake = new FakeLlm((_, _) => SceneJson("Hello there.", pauseMs: "1200"));
 
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync("One scene.", "sys");
+        var result = await runner.AnnotateAsync("One scene.", "sys", null, null, useFullLlm: true);
 
         Assert.Equal(1200, Assert.Single(result.Chunks).PauseAfterMs);
     }
@@ -169,7 +172,7 @@ public sealed class AnnotationWiringTests
             """);
 
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync("One scene.", "sys");
+        var result = await runner.AnnotateAsync("One scene.", "sys", null, null, useFullLlm: true);
 
         var chunk = Assert.Single(result.Chunks);
         Assert.Equal("Minh", chunk.Speaker);
@@ -188,8 +191,9 @@ public sealed class AnnotationWiringTests
                 ? SimpleSceneJson("Good scene annotated.")
                 : "Sorry, I cannot help with that."); // unparseable, both attempts
 
+        // Full-LLM path: fallback-chunk semantics live in the full-section flow.
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync(book, "sys");
+        var result = await runner.AnnotateAsync(book, "sys", null, null, useFullLlm: true);
 
         // 1 good + 2 attempts on the bad section. Prompt matching uses scene body
         // text, not "Chapter N": the JSON contract in every prompt mentions the
@@ -214,8 +218,9 @@ public sealed class AnnotationWiringTests
                 ? "not json at all"
                 : SimpleSceneJson("Recovered scene."));
 
+        // Full-LLM path: sliding-window survival belongs to the full-section flow.
         var runner = new SectionAnnotationRunner(fake);
-        var result = await runner.AnnotateAsync(book, "sys");
+        var result = await runner.AnnotateAsync(book, "sys", null, null, useFullLlm: true);
 
         // Second call still got a well-formed prompt despite section 1 failing.
         var secondPrompt = fake.Prompts[^1];

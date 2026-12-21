@@ -1,4 +1,5 @@
 using AudioNovelify.Core;
+using AudioNovelify.CostStudio;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -14,6 +15,13 @@ public sealed class BatchRendererTests
 {
     private sealed class RecordingTtsHandler : HttpMessageHandler
     {
+        private readonly byte[] _responseBytes;
+
+        public RecordingTtsHandler(byte[]? responseBytes = null)
+        {
+            _responseBytes = responseBytes ?? new byte[] { 82, 73, 70, 70 };
+        }
+
         public ConcurrentBag<(string Text, string Voice, string? ReferenceWav)> Requests { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
@@ -30,7 +38,7 @@ public sealed class BatchRendererTests
 
             var res = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(new byte[] { 82, 73, 70, 70 })
+                Content = new ByteArrayContent(_responseBytes)
             };
             res.Content.Headers.ContentType = new("audio/wav");
             return res;
@@ -224,6 +232,88 @@ public sealed class BatchRendererTests
             var renderer2 = new BatchRenderer(new TtsGateway(new HttpClient(forced), "http://127.0.0.1:4200"), factory, wavDir);
             await renderer2.RenderPendingAsync(job, new ProgressSpy(), maxWorkers: 4, force: true);
             Assert.Equal(3, forced.Requests.Count);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task RenderPendingAsync_blob_cache_hit_skips_tts_and_miss_stores_chunk_wav()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "audionovelify-batch-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "novel.db");
+        var wavDir = Path.Combine(tempDir, "wav");
+        var cacheRoot = Path.Combine(tempDir, "cache");
+
+        try
+        {
+            var options = new DbContextOptionsBuilder<NovelDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .Options;
+            var factory = new SimpleDbContextFactory(options);
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Chapter 1", "");
+            var inserted = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Line one.", "neutral", 0.5, "", "pending"),
+                new ScriptChunk(1, "MARCUS", "Line two.", "neutral", 0.5, "", "pending"),
+            });
+
+            // Pre-seed the cache for chunk 0 with bytes distinct from what the
+            // sidecar stub returns, so the test can prove the hit is reused verbatim.
+            var cache = new BlobCache(cacheRoot);
+            var cachedBytes = new byte[] { 9, 9, 9, 9 };
+            var sidecarBytes = new byte[] { 82, 73, 70, 70 };
+            var seedHint = EmotionProsodyMapper.ComputeSeedHint("Line one.", "ELENA", "neutral", 0.5);
+            var preHitKey = BatchRenderer.ComputeChunkContentKey(
+                "Line one.", "ELENA", "neutral",
+                new TtsOptions("local", "auto", "", "DefaultRyan", null), 0.5, seedHint);
+            cache.Set(BlobCacheCategory.Tts, preHitKey, cachedBytes);
+
+            var handler = new RecordingTtsHandler(sidecarBytes);
+            var tts = new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200");
+            var renderer = new BatchRenderer(tts, factory, wavDir, cache);
+            var job = new RenderJob(
+                inserted.Select(r => r.Id).ToList(),
+                new TtsOptions("local", "auto", "", "DefaultRyan", null),
+                ProjectId: project.Id,
+                WavDir: wavDir);
+
+            await renderer.RenderPendingAsync(job, new ProgressSpy(), maxWorkers: 4);
+
+            // Only the cache-miss chunk hit the TTS endpoint.
+            var request = Assert.Single(handler.Requests);
+            Assert.Equal("Line two.", request.Text);
+
+            // Cache hit: stored bytes written to disk verbatim, no TTS call.
+            Assert.Equal(cachedBytes, await File.ReadAllBytesAsync(Path.Combine(wavDir, $"chunk_{inserted[0].Id:D4}.wav")));
+            // Cache miss: rendered wav stored under the content key for the next run.
+            Assert.True(cache.Exists(BlobCacheCategory.Tts, preHitKey));
+            // The miss key must use chunk 1's own derived seed, not chunk 0's.
+            var missKey = BatchRenderer.ComputeChunkContentKey(
+                "Line two.", "MARCUS", "neutral",
+                new TtsOptions("local", "auto", "", "DefaultRyan", null), 0.5,
+                EmotionProsodyMapper.ComputeSeedHint("Line two.", "MARCUS", "neutral", 0.5));
+            Assert.True(cache.Exists(BlobCacheCategory.Tts, missKey));
+            Assert.Equal(sidecarBytes, await File.ReadAllBytesAsync(Path.Combine(wavDir, $"chunk_{inserted[1].Id:D4}.wav")));
+
+            // Second run with identical parameters: both chunks are cache hits,
+            // zero TTS calls, and the chunks still finish 'done'.
+            var handler2 = new RecordingTtsHandler(sidecarBytes);
+            var renderer2 = new BatchRenderer(
+                new TtsGateway(new HttpClient(handler2), "http://127.0.0.1:4200"),
+                factory, wavDir, cache);
+            await renderer2.RenderPendingAsync(job, new ProgressSpy(), maxWorkers: 4);
+            Assert.Empty(handler2.Requests);
+            var updatedRows = await store.GetScriptRowsAsync(project.Id);
+            Assert.All(updatedRows, r => Assert.Equal("done", r.Status));
         }
         finally
         {

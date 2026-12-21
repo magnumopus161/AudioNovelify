@@ -1,4 +1,5 @@
 using AudioNovelify.Core;
+using AudioNovelify.CostStudio;
 using AudioNovelify.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,6 +12,7 @@ public sealed class BatchRenderer
     private readonly NovelDbContext? _sharedDb;
     private readonly SemaphoreSlim _sharedDbLock = new(1, 1);
     private readonly string _defaultWavDir;
+    private readonly BlobCache? _blobCache;
     private Func<IRenderProgress, int, string, int, int, Task>? _reportOverride;
 
     /// <summary>
@@ -22,17 +24,52 @@ public sealed class BatchRenderer
     }
 
     public BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbContext> dbFactory, string defaultWavDir)
+        : this(tts, dbFactory, defaultWavDir, blobCache: null)
+    {
+    }
+
+    public BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbContext> dbFactory, string defaultWavDir, BlobCache? blobCache)
     {
         _tts = tts;
         _dbFactory = dbFactory;
         _defaultWavDir = defaultWavDir;
+        _blobCache = blobCache;
     }
 
     public BatchRenderer(TtsGateway tts, NovelDbContext db, string defaultWavDir)
+        : this(tts, db, defaultWavDir, blobCache: null)
+    {
+    }
+
+    public BatchRenderer(TtsGateway tts, NovelDbContext db, string defaultWavDir, BlobCache? blobCache)
     {
         _tts = tts;
         _sharedDb = db;
         _defaultWavDir = defaultWavDir;
+        _blobCache = blobCache;
+    }
+
+    /// <summary>
+    /// Deterministic content key for one chunk render (CostStudio contract hash over
+    /// text + resolved voice + emotion + render params). Identical parameters hash to
+    /// the same key, so cache hits skip the TTS call and the derived per-chunk seed
+    /// stays stable across re-renders.
+    /// </summary>
+    internal static string ComputeChunkContentKey(
+        string text,
+        string speaker,
+        string emotion,
+        TtsOptions options,
+        double intensity,
+        int seedHint)
+    {
+        var parameters = ContentKeyParams.Of(
+            ("provider", options.Mode),
+            ("voice", options.Voice),
+            ("intensity", intensity.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)),
+            ("seed", seedHint.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ("take_seed", (options.TakeSeed ?? seedHint).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        return ContentKeyHasher.ComputeHash(new ContentKeySpec(text, speaker, emotion, parameters));
     }
 
     public static IReadOnlyList<IReadOnlyList<int>> SubBatch(int[] lens, int minSize, double ratio)
@@ -107,18 +144,38 @@ public sealed class BatchRenderer
                             Voice = resolved.Voice,
                             ReferenceWavPath = resolved.ReferenceWavPath,
                         };
-                        var wav = await _tts.SpeakAsync(
-                            new ScriptChunk(
-                                item.Id,
-                                item.Speaker,
-                                item.Text,
-                                item.Emotion,
-                                item.Intensity,
-                                item.Instruct,
-                                "generating",
-                                item.PauseAfterMs),
-                            chunkOptions,
-                            ct);
+                        var chunk = new ScriptChunk(
+                            item.Id,
+                            item.Speaker,
+                            item.Text,
+                            item.Emotion,
+                            item.Intensity,
+                            item.Instruct,
+                            "generating",
+                            item.PauseAfterMs);
+
+                        // Deterministic per-chunk seed: an explicit TakeSeed wins,
+                        // otherwise the seed is derived from the chunk content so a
+                        // re-render with identical parameters reproduces the same take.
+                        var seedHint = chunkOptions.TakeSeed
+                            ?? EmotionProsodyMapper.ComputeSeedHint(
+                                chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity);
+
+                        byte[] wav;
+                        var cacheKey = ComputeChunkContentKey(
+                            chunk.Text, chunk.Speaker, chunk.Emotion, chunkOptions, chunk.Intensity, seedHint);
+                        if (_blobCache is not null && _blobCache.TryGet(BlobCacheCategory.Tts, cacheKey, out var cachedWav))
+                        {
+                            // Cache hit: reuse the stored take, skip the TTS call entirely.
+                            wav = cachedWav;
+                        }
+                        else
+                        {
+                            wav = await _tts.SpeakAsync(chunk, chunkOptions with { TakeSeed = seedHint }, ct);
+                            if (_blobCache is not null && wav.Length > 0)
+                                _blobCache.Set(BlobCacheCategory.Tts, cacheKey, wav);
+                        }
+
                         await File.WriteAllBytesAsync(
                             Path.Combine(targetWavDir, $"chunk_{item.Id:D4}.wav"),
                             wav,

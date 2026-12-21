@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AudioNovelify.Core;
 
 namespace AudioNovelify.Gateway;
@@ -40,6 +42,73 @@ public sealed class TtsGateway
             _ => SpeakLocalSidecarAsync(settings.BaseUrl, chunk, options, ct),
         };
     }
+
+    // ---------------------------------------------------------------------
+    // Render directive construction (Core.EmotionProsodyMapper wiring)
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// Maps (chunk emotion, intensity, language, cast presets) to a provider
+    /// render directive. The provider kind decides which fields survive:
+    /// ElevenLabs gets style/exaggeration/stability knobs; other providers
+    /// keep the instruct text as their only style channel. A deterministic
+    /// seed hint is attached unless the caller supplied an explicit take seed.
+    /// </summary>
+    internal static RenderDirective BuildDirective(
+        ScriptChunk chunk,
+        TtsOptions options,
+        RenderProviderKind providerKind)
+    {
+        // Pass the raw language label: the mapper lower-cases it itself,
+        // and only suppresses the language hint for the canonical "en".
+        var request = new ProsodyRequest(
+            Emotion: chunk.Emotion,
+            Intensity: chunk.Intensity,
+            Language: options.Language,
+            DefaultInstruct: chunk.Instruct);
+        var directive = EmotionProsodyMapper.Map(
+            request, providerKind, options.EmotionPresets);
+
+        var seed = options.TakeSeed
+            ?? EmotionProsodyMapper.ComputeSeedHint(chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity);
+        return directive with { SeedHint = seed };
+    }
+
+    /// <summary>
+    /// Maps the UI-level language label ("English", "Tiếng Việt", ... or a
+    /// bare/BCP-47 code) to the engine's BCP-47 code. Null keeps the engine's
+    /// own inference (voice-name prefix, else the default lane).
+    /// </summary>
+    internal static string? NormalizeLanguage(string? language)
+    {
+        var trimmed = (language ?? "").Trim();
+        if (trimmed.Length == 0)
+            return null;
+        return LanguageMap.TryGetValue(trimmed.ToLowerInvariant(), out var code)
+            ? code
+            : trimmed;
+    }
+
+    private static readonly Dictionary<string, string> LanguageMap =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["en"] = "en-US",
+            ["english"] = "en-US",
+            ["en-us"] = "en-US",
+            ["en-gb"] = "en-GB",
+            ["vi"] = "vi-VN",
+            ["vi-vn"] = "vi-VN",
+            ["vietnamese"] = "vi-VN",
+            ["tiếng việt"] = "vi-VN",
+            ["zh"] = "zh-CN",
+            ["zh-cn"] = "zh-CN",
+            ["chinese"] = "zh-CN",
+            ["ja"] = "ja-JP",
+            ["jp"] = "ja-JP",
+            ["japanese"] = "ja-JP",
+            ["ko"] = "ko-KR",
+            ["korean"] = "ko-KR",
+        };
 
     public Task<byte[]> VoiceDesignAsync(string description, string text, CancellationToken ct = default)
     {
@@ -253,6 +322,10 @@ public sealed class TtsGateway
         return wav;
     }
 
+    internal sealed record SidecarProsody(
+        [property: JsonPropertyName("rate")] string Rate,
+        [property: JsonPropertyName("pitch")] string Pitch);
+
     private async Task<byte[]> SpeakLocalSidecarAsync(
         string sidecarBaseUrl,
         ScriptChunk chunk,
@@ -261,18 +334,48 @@ public sealed class TtsGateway
     {
         var url = sidecarBaseUrl.TrimEnd('/') + "/tts/speak";
         var referenceWav = string.IsNullOrWhiteSpace(options.ReferenceWavPath) ? null : options.ReferenceWavPath;
-        using var res = await _http.PostAsJsonAsync(url,
-            new
-            {
-                text = chunk.Text,
-                instruct = chunk.Instruct,
-                voice = options.Voice,
-                seed = options.Seed,
-                reference_wav = referenceWav,
-            }, ct);
+        var directive = BuildDirective(chunk, options, RenderProviderKind.Generic);
+
+        // Legacy snake_case wire contract, unchanged. Additive M1 fields are
+        // omitted entirely when not applicable so legacy consumers see the
+        // exact old payload shape (blank language omitted -> engine infers).
+        var payload = new Dictionary<string, object?>
+        {
+            ["text"] = chunk.Text,
+            ["instruct"] = directive.Instruct,
+            ["voice"] = options.Voice,
+            ["seed"] = options.Seed,
+            ["reference_wav"] = referenceWav,
+            ["prosody"] = BuildSidecarProsody(directive),
+            ["take_seed"] = directive.SeedHint,
+            ["language"] = NormalizeLanguage(options.Language),
+        };
+        foreach (var key in new[] { "seed", "reference_wav", "prosody", "take_seed", "language" })
+            if (payload[key] is null)
+                payload.Remove(key);
+        using var res = await _http.PostAsJsonAsync(url, payload, ct);
         await EnsureSuccessAsync(res, "Local TTS", ct);
         return await res.Content.ReadAsByteArrayAsync(ct);
     }
+
+    /// <summary>
+    /// Translates the directive's speed multiplier and semitone pitch offset
+    /// into the engine's edge-tts prosody strings (rate '+X%', pitch '+XHz').
+    /// Null when the directive carries no deviation, so the engine keeps its
+    /// own defaults.
+    /// </summary>
+    internal static SidecarProsody? BuildSidecarProsody(RenderDirective directive)
+    {
+        var ratePct = Math.Round((directive.Speed - 1.0) * 100.0);
+        var pitchHz = Math.Round(directive.PitchOffset);
+        if (ratePct == 0 && pitchHz == 0)
+            return null;
+        return new SidecarProsody(
+            Rate: Sign(ratePct) + ratePct.ToString(CultureInfo.InvariantCulture) + "%",
+            Pitch: Sign(pitchHz) + pitchHz.ToString(CultureInfo.InvariantCulture) + "Hz");
+    }
+
+    private static string Sign(double value) => value >= 0 ? "+" : "-";
 
     private async Task<byte[]> VoiceDesignLocalSidecarAsync(
         string sidecarBaseUrl,
@@ -361,12 +464,31 @@ public sealed class TtsGateway
 
         var modelId = FirstNonBlank(settings.Model, "eleven_multilingual_v2");
         var url = $"{baseUrl}/text-to-speech/{Uri.EscapeDataString(voiceId)}?output_format=pcm_24000";
-        var payload = new
+        var directive = BuildDirective(chunk, options, RenderProviderKind.ElevenLabs);
+
+        // Per-request voice_settings are additive: every field is optional,
+        // style/exaggeration/stability only appear when the mapper produced
+        // them, and speed/seed ride along only when set.
+        var voiceSettings = new Dictionary<string, object>
         {
-            text = chunk.Text,
-            model_id = modelId,
-            voice_settings = new { stability = 0.5, similarity_boost = 0.75 },
+            ["stability"] = directive.Stability ?? 0.5,
+            ["similarity_boost"] = 0.75,
         };
+        if (directive.Style is double style)
+            voiceSettings["style"] = style;
+        if (directive.Exaggeration is double exaggeration)
+            voiceSettings["exaggeration"] = exaggeration;
+
+        var payload = new Dictionary<string, object>
+        {
+            ["text"] = chunk.Text,
+            ["model_id"] = modelId,
+            ["voice_settings"] = voiceSettings,
+        };
+        if (Math.Abs(directive.Speed - 1.0) > 0.005)
+            payload["speed"] = directive.Speed;
+        if (directive.SeedHint is int seedHint)
+            payload["seed"] = seedHint;
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -422,6 +544,12 @@ public sealed class TtsGateway
     private static bool SupportsOpenAiInstructions(string model) =>
         !string.Equals(model, "tts-1", StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(model, "tts-1-hd", StringComparison.OrdinalIgnoreCase);
+
+    // style_prompt is a v3-only request field; sending it to multilingual models
+    // is rejected, so the mapped instruct text is only forwarded for v3-family models.
+    private static bool SupportsElevenLabsStyleInstruction(string model) =>
+        model.StartsWith("eleven_v3", StringComparison.OrdinalIgnoreCase) ||
+        model.StartsWith("eleven_flash_v3", StringComparison.OrdinalIgnoreCase);
 
     private static string RequireBaseUrl(string? baseUrl, string providerName)
     {

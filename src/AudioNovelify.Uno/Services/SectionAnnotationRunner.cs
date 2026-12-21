@@ -1,4 +1,6 @@
+using System.Text;
 using AudioNovelify.AnnotationStudio;
+using AudioNovelify.AnnotationStudio.Parsing;
 using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.UI;
@@ -11,25 +13,51 @@ public sealed record SectionAnnotationResult(
     SceneCue? Cue,
     string Summary);
 
+/// <summary>
+/// Attribution stats for one annotation run: how many lines the deterministic
+/// parser settled outright versus how many were escalated to the LLM for a
+/// speaker correction. Zeroed when the run used the full-LLM fallback path.
+/// </summary>
+public sealed record AnnotationAttributionStats(
+    int DeterministicLineCount,
+    int EscalatedLineCount,
+    int LlmCallCount)
+{
+    public int TotalLineCount => DeterministicLineCount + EscalatedLineCount;
+
+    /// <summary>True when attribution-first routing was used for this run.</summary>
+    public bool UsedDeterministicRouting => TotalLineCount > 0;
+
+    /// <summary>One-line status note for the UI/log ("Attribution: 42 deterministic, 8 LLM").</summary>
+    public string ToStatusNote() =>
+        $"Attribution: {DeterministicLineCount} deterministic, {EscalatedLineCount} escalated to LLM ({LlmCallCount} call(s)).";
+}
+
 /// <summary>Result of a full book annotation run.</summary>
 public sealed record AnnotationRunResult(
     IReadOnlyList<ScriptChunk> Chunks,
     IReadOnlyList<SceneCueRecord> Cues,
     int SectionCount,
     int FailedSectionCount,
-    bool UsedSingleShotFallback);
+    bool UsedSingleShotFallback)
+{
+    /// <summary>Attribution routing stats for this run (zeroed on the fallback path).</summary>
+    public AnnotationAttributionStats Stats { get; init; } = new(0, 0, 0);
+}
 
 /// <summary>Progress report for the UI ("Scene 4 of 32").</summary>
 public sealed record AnnotationProgress(int Done, int Total);
 
 /// <summary>
 /// Per-section annotation flow (replaces whole-book single-shot prompting):
-/// NovelSectionSplitter -> AnnotationPromptBuilder -> one LlmGateway.CompleteAsync
-/// per section -> TryParseAnnotation (defensive) -> PunctuationPauser pause prefill
+/// NovelSectionSplitter -> deterministic parser (M1 attribution-first) ->
+/// one LlmGateway.CompleteAsync per section carrying only the needs-llm subset
+/// -> TryParseAnnotation (defensive) -> PunctuationPauser pause prefill
 /// -> SceneSummaryAccumulator carried across sections -> scene cues for the sidecar.
-/// A catastrophic section failure retries once, then falls back to one neutral
-/// unannotated chunk; if every section fails the caller can fall back to the
-/// legacy single-shot <see cref="LlmScriptAnnotator"/> path.
+/// A catastrophic section failure retries once, then falls back to the plain
+/// deterministic chunks (or one neutral unannotated chunk on the full-LLM path);
+/// if every section fails the caller can fall back to the legacy single-shot
+/// <see cref="LlmScriptAnnotator"/> path.
 /// </summary>
 public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
 {
@@ -39,7 +67,14 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
     /// </summary>
     internal Func<NovelSection, string, string?, SceneSummaryAccumulator, string> PromptBuilder { get; private set; } = BuildSectionPrompt;
 
-    /// <summary>Fallback chunk text when a section fails parsing twice.</summary>
+    /// <summary>
+    /// Test seam: runs the deterministic parse for one section. Defaults to
+    /// <see cref="DeterministicParse"/>; tests can substitute fake parser
+    /// results to exercise the escalation gate routing without real prose.
+    /// </summary>
+    internal Func<NovelSection, IReadOnlyList<ParsedLine>> Parser { get; private set; } = DeterministicParse;
+
+    /// <summary>Fallback chunk text when a full-LLM section fails parsing twice.</summary>
     public const string FallbackChunkText = "[annotation unavailable for this scene]";
 
     private readonly ILlmCompletionClient _client = client;
@@ -51,15 +86,59 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         return this;
     }
 
+    public SectionAnnotationRunner WithParser(
+        Func<NovelSection, IReadOnlyList<ParsedLine>> parser)
+    {
+        Parser = parser;
+        return this;
+    }
+
     /// <summary>
-    /// Runs the per-section flow over <paramref name="bookText"/>. Never throws for
-    /// per-section parse failures (only cancellation and transport errors escape).
+    /// Deterministic parse for one section: typed lines with cast resolution.
+    /// The cast is intentionally empty in v1 (the character profile's alias
+    /// dictionary is not plumbed to the runner yet); names stay verbatim.
     /// </summary>
-    public async Task<AnnotationRunResult> AnnotateAsync(
+    internal static IReadOnlyList<ParsedLine> DeterministicParse(NovelSection section) =>
+        new LineTyper().Parse(section.Text);
+
+    /// <summary>
+    /// Runs the per-section flow with attribution-first routing (default):
+    /// the deterministic parser settles confident lines outright and only the
+    /// needs-llm subset is sent to the LLM.
+    /// </summary>
+    public Task<AnnotationRunResult> AnnotateAsync(
         string bookText,
         string systemPrompt,
         string? customPromptPreamble = null,
         Action<AnnotationProgress>? onProgress = null,
+        CancellationToken ct = default) =>
+        AnnotateAsync(bookText, systemPrompt, customPromptPreamble, onProgress, useFullLlm: false, ct);
+
+    /// <summary>
+    /// Convenience overload for callers that only set the full-LLM fallback flag
+    /// (the deterministic-first path needs no preamble).
+    /// </summary>
+    public Task<AnnotationRunResult> AnnotateAsync(
+        string bookText,
+        string systemPrompt,
+        Action<AnnotationProgress>? onProgress,
+        bool useFullLlm,
+        CancellationToken ct = default) =>
+        AnnotateAsync(bookText, systemPrompt, null, onProgress, useFullLlm, ct);
+
+    /// <summary>
+    /// Runs the per-section flow over <paramref name="bookText"/>. Never throws for
+    /// per-section parse failures (only cancellation and transport errors escape).
+    /// When <paramref name="useFullLlm"/> is true, the legacy full-section LLM
+    /// annotation runs instead of the deterministic-first path (config fallback,
+    /// <c>UseFullLlmAnnotation</c>).
+    /// </summary>
+    public async Task<AnnotationRunResult> AnnotateAsync(
+        string bookText,
+        string systemPrompt,
+        string? customPromptPreamble,
+        Action<AnnotationProgress>? onProgress,
+        bool useFullLlm,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(bookText))
@@ -71,14 +150,37 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         var cues = new List<SceneCueRecord>();
         var failedSections = 0;
         var id = 0;
+        var deterministicLines = 0;
+        var escalatedLines = 0;
+        var llmCalls = 0;
 
         for (var i = 0; i < sections.Count; i++)
         {
             var section = sections[i];
             onProgress?.Invoke(new AnnotationProgress(i + 1, sections.Count));
 
-            var (ann, ok) = await AnnotateSectionAsync(
-                section, systemPrompt, customPromptPreamble, acc, ct);
+            SceneAnnotation ann;
+            bool ok;
+            if (useFullLlm)
+            {
+                (ann, ok) = await AnnotateSectionFullLlmAsync(
+                    section, systemPrompt, customPromptPreamble, acc, ct);
+                llmCalls++;
+            }
+            else
+            {
+                var parsed = Parser(section);
+                var gate = EscalationGate.Split(parsed);
+                (ann, ok) = await AnnotateSectionAttributionFirstAsync(
+                    section, systemPrompt, customPromptPreamble, acc, gate, ct);
+                if (ok)
+                {
+                    // Stats come from the gate the section actually routed through.
+                    deterministicLines += gate.PassedCount;
+                    escalatedLines += gate.Escalated.Count;
+                    llmCalls += gate.ZeroEscalations ? 0 : 1;
+                }
+            }
 
             if (!ok)
                 failedSections++;
@@ -108,15 +210,19 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
             }
         }
 
-        return new AnnotationRunResult(chunks, cues, sections.Count, failedSections, false);
+        return new AnnotationRunResult(chunks, cues, sections.Count, failedSections, false)
+        {
+            Stats = new AnnotationAttributionStats(deterministicLines, escalatedLines, llmCalls),
+        };
     }
 
     /// <summary>
-    /// Annotates one section: build prompt, call the LLM, parse defensively.
-    /// On parse failure retries once; on second failure returns a neutral
-    /// fallback annotation. Second return value is false when the fallback was used.
+    /// Annotates one section the legacy way: full-section prompt, one LLM call,
+    /// defensive parse. On parse failure retries once; on second failure returns
+    /// a neutral fallback annotation. Second return value is false when the
+    /// fallback was used.
     /// </summary>
-    private async Task<(SceneAnnotation Annotation, bool Succeeded)> AnnotateSectionAsync(
+    private async Task<(SceneAnnotation Annotation, bool Succeeded)> AnnotateSectionFullLlmAsync(
         NovelSection section,
         string systemPrompt,
         string? customPromptPreamble,
@@ -139,6 +245,122 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         }
 
         return (FallbackAnnotation(section), false);
+    }
+
+    /// <summary>
+    /// Attribution-first section flow (M1): the deterministic parser runs before
+    /// any LLM call. Lines at or above the confidence threshold become final
+    /// chunks immediately; only the needs-llm subset (each with its ±1 paragraph
+    /// context and the draft speaker guess) is sent to the LLM. Sections with
+    /// zero escalations never call the LLM. On two failed attempts the escalated
+    /// lines keep their deterministic draft (status stays pending for the review
+    /// loop) — attribution-first never blanks a section out.
+    /// </summary>
+    private async Task<(SceneAnnotation Annotation, bool Succeeded)> AnnotateSectionAttributionFirstAsync(
+        NovelSection section,
+        string systemPrompt,
+        string? customPromptPreamble,
+        SceneSummaryAccumulator acc,
+        GateResult gate,
+        CancellationToken ct)
+    {
+        // Confident lines: final script rows immediately, no LLM involvement.
+        var settled = new List<SceneChunk>(gate.PassedCount);
+        foreach (var line in gate.All)
+        {
+            if (line.Confidence >= gate.Threshold)
+            {
+                settled.Add(new SceneChunk(
+                    line.Speaker, line.Text, "neutral", 0.5, "",
+                    line.PauseAfterMs, null));
+            }
+        }
+
+        if (gate.ZeroEscalations)
+            return (new SceneAnnotation(section.Index, settled, null, ""), true);
+
+        // Escalated subset: the LLM corrects the speaker guess and adds emotion.
+        var items = EscalationGate.BuildPayload(gate.All, section.Text, gate.Threshold);
+        var userPrompt = BuildEscalationPrompt(customPromptPreamble, acc, items);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var raw = await _client.CompleteAsync(systemPrompt, userPrompt, temperature: 0.7, ct);
+            try
+            {
+                var ann = AnnotationPromptBuilder.TryParse(raw, section.Index);
+                if (ann.Chunks.Count > 0)
+                {
+                    // Corrections replace the escalated draft lines in the order the
+                    // model returned them; the confident lines are untouched.
+                    var merged = settled.Concat(ann.Chunks).ToList();
+                    return (new SceneAnnotation(section.Index, merged, ann.Scene, ann.Summary), true);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Malformed model output: retry once, then keep the drafts.
+            }
+        }
+
+        foreach (var line in gate.Escalated)
+        {
+            settled.Add(new SceneChunk(
+                line.Speaker, line.Text, "neutral", 0.5, "",
+                line.PauseAfterMs, null));
+        }
+        return (new SceneAnnotation(section.Index, settled, null, ""), true);
+    }
+
+    /// <summary>
+    /// Builds the escalation user prompt: only the needs-llm lines, each with its
+    /// ±1 paragraph context window and the deterministic speaker guess, so the
+    /// model corrects rather than invents. The JSON contract stays because the
+    /// response parser validates it. The custom prompt template is prepended as a
+    /// style preamble, same as the full-section path.
+    /// </summary>
+    internal static string BuildEscalationPrompt(
+        string? customPromptPreamble,
+        SceneSummaryAccumulator acc,
+        IReadOnlyList<EscalationItem> items)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Annotate only the escalated dialogue lines below. Each line already has a ");
+        sb.Append("deterministic speaker draft; correct the speaker (and emotion) where the draft is wrong. ");
+        sb.Append("Keep the text of each line unchanged.\n");
+        sb.Append(AnnotationPromptBuilder.JsonContract);
+        sb.Append('\n');
+        sb.Append("Respond with one chunk object per escalated line, in the order listed.\n");
+
+        if (acc.KnownCharacters.Count > 0)
+        {
+            sb.Append("\nKNOWN CHARACTERS (reuse these exact speaker names):\n");
+            sb.Append(string.Join(", ", acc.KnownCharacters.OrderBy(
+                n => n, StringComparer.Create(
+                    System.Globalization.CultureInfo.InvariantCulture, true))));
+            sb.Append('\n');
+        }
+
+        sb.Append("\nESCALATED LINES:\n");
+        var n = 1;
+        foreach (var item in items)
+        {
+            sb.Append("line ").Append(n++)
+              .Append(": \"").Append(item.Line.Text).Append('"')
+              .Append(" — draft speaker: ").Append(item.Line.Speaker)
+              .Append(" (tag: ").Append(item.Line.TagKind)
+              .Append(", confidence: ").Append(item.Line.Confidence.ToString("F2",
+                  System.Globalization.CultureInfo.InvariantCulture))
+              .Append(")\n");
+            if (!string.IsNullOrWhiteSpace(item.Context))
+                sb.Append("context: ").Append(item.Context).Append('\n');
+        }
+
+        var prompt = sb.ToString();
+        var preamble = string.IsNullOrWhiteSpace(customPromptPreamble)
+            ? null
+            : customPromptPreamble.Trim();
+        return preamble is null ? prompt : preamble + "\n\n" + prompt;
     }
 
     /// <summary>

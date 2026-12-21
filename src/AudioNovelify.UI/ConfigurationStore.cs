@@ -48,6 +48,13 @@ public sealed class ConfigurationStore
     /// <summary>Configurable ffmpeg executable path. Empty = auto-detect on PATH.</summary>
     public string FfmpegPath { get; set; } = "";
 
+    /// <summary>
+    /// When true, annotation skips the deterministic attribution-first parser
+    /// (M1) and sends every section to the LLM in full (legacy behavior).
+    /// Default false = deterministic-first with needs-llm escalation.
+    /// </summary>
+    public bool UseFullLlmAnnotation { get; set; }
+
     internal static string ProtectSecret(string plaintext)
     {
         var bytes = ProtectedData.Protect(
@@ -125,6 +132,8 @@ public sealed class ConfigurationStore
             BgmLibraryDir = snapshot.BgmLibraryDir ?? "";
             SceneImagesDir = snapshot.SceneImagesDir ?? "";
             FfmpegPath = snapshot.FfmpegPath ?? "";
+            if (snapshot.UseFullLlmAnnotation.HasValue)
+                UseFullLlmAnnotation = snapshot.UseFullLlmAnnotation.Value;
         }
         catch (Exception ex)
         {
@@ -179,6 +188,7 @@ public sealed class ConfigurationStore
             BgmLibraryDir = BgmLibraryDir,
             SceneImagesDir = SceneImagesDir,
             FfmpegPath = FfmpegPath,
+            UseFullLlmAnnotation = UseFullLlmAnnotation,
         };
 
         var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
@@ -207,5 +217,6 @@ public sealed class ConfigurationStore
         public string? BgmLibraryDir { get; set; }
         public string? SceneImagesDir { get; set; }
         public string? FfmpegPath { get; set; }
+        public bool? UseFullLlmAnnotation { get; set; }
     }
 }

@@ -12,6 +12,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\AudioNovelify.CostStudio\AudioNovelify.CostStudio.csproj" />
     <ProjectReference Include="..\..\src\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
   </ItemGroup>
 </Project>

@@ -270,6 +270,190 @@ public sealed class TtsGatewayTests
     }
 
     [Fact]
+    public void BuildDirective_elevenlabs_maps_emotion_and_intensity_to_voice_settings()
+    {
+        var chunk = new ScriptChunk(0, "ELENA", "Hello!", "happy", 0.8, "", "pending");
+        var options = new TtsOptions("elevenlabs", "cloud", "English", "voice_abc", null);
+
+        var directive = TtsGateway.BuildDirective(chunk, options, RenderProviderKind.ElevenLabs);
+
+        // happy @ 0.8 from the Core mapper profiles: speed 1.05, style 0.44, exaggeration 0.36.
+        Assert.Equal(1.05, directive.Speed);
+        Assert.Equal(0.44, directive.Style);
+        Assert.Equal(0.36, directive.Exaggeration);
+        // Stability: happy base 0.60 blended toward 0.75 at intensity 0.8 -> 0.63.
+        Assert.Equal(0.63, directive.Stability);
+        // Empty chunk instruct -> generated emotion phrasing, not blank.
+        Assert.Contains("happy", directive.Instruct, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(directive.SeedHint);
+        Assert.InRange(directive.SeedHint!.Value, 0, int.MaxValue);
+    }
+
+    [Fact]
+    public void BuildDirective_deterministic_seed_depends_on_inputs_and_explicit_take_seed_wins()
+    {
+        var options = new TtsOptions("local", "auto", "English", "Ryan", null);
+        var chunkA = new ScriptChunk(0, "ELENA", "Hello!", "happy", 0.8, "", "pending");
+        var chunkB = new ScriptChunk(0, "ELENA", "Hello!", "happy", 0.8, "", "pending");
+        var chunkC = new ScriptChunk(0, "ELENA", "Goodbye!", "happy", 0.8, "", "pending");
+
+        var seedA = TtsGateway.BuildDirective(chunkA, options, RenderProviderKind.Generic).SeedHint;
+        var seedB = TtsGateway.BuildDirective(chunkB, options, RenderProviderKind.Generic).SeedHint;
+        var seedC = TtsGateway.BuildDirective(chunkC, options, RenderProviderKind.Generic).SeedHint;
+        Assert.Equal(seedA, seedB);
+        Assert.NotEqual(seedA, seedC);
+
+        var explicitOptions = options with { TakeSeed = 424242 };
+        Assert.Equal(424242, TtsGateway.BuildDirective(chunkA, explicitOptions, RenderProviderKind.Generic).SeedHint);
+    }
+
+    [Fact]
+    public void BuildDirective_generic_provider_has_no_style_knobs_and_honors_chunk_instruct()
+    {
+        var chunk = new ScriptChunk(0, "MARCUS", "Stay back.", "angry", 0.9, "Clipped, forceful.", "pending");
+        var options = new TtsOptions("local", "auto", "English", "Ryan", null);
+
+        var directive = TtsGateway.BuildDirective(chunk, options, RenderProviderKind.Generic);
+
+        Assert.Null(directive.Style);
+        Assert.Null(directive.Exaggeration);
+        Assert.Null(directive.Stability);
+        Assert.Equal("Clipped, forceful.", directive.Instruct);
+        Assert.Equal(1.09, directive.Speed); // 1 + (1.10 - 1) * 0.9
+
+        // Cast preset instruct overrides the chunk instruct for both provider kinds.
+        var presetOptions = options with
+        {
+            EmotionPresets = new[] { new EmotionProsodyPreset("angry", Instruct: "Cast-pack rage.") },
+        };
+        var presetDirective = TtsGateway.BuildDirective(chunk, presetOptions, RenderProviderKind.ElevenLabs);
+        Assert.Equal("Cast-pack rage.", presetDirective.Instruct);
+    }
+
+    [Fact]
+    public void BuildDirective_language_label_maps_for_sidecar_and_instruct_hint()
+    {
+        var chunk = new ScriptChunk(0, "ELENA", "Chao ban.", "tender", 0.5, "", "pending");
+        var options = new TtsOptions("local", "auto", "Tiếng Việt", "Ryan", null);
+
+        // Wire field is the engine's BCP-47 vocabulary.
+        Assert.Equal("vi-VN", TtsGateway.NormalizeLanguage("Tiếng Việt"));
+        Assert.Equal("en-US", TtsGateway.NormalizeLanguage("English"));
+        // Canonical BCP-47 codes round-trip unchanged.
+        Assert.Equal("vi-VN", TtsGateway.NormalizeLanguage("vi-VN"));
+        Assert.Null(TtsGateway.NormalizeLanguage(""));
+
+        // The mapper receives the raw label and appends a language hint for
+        // any non-"en" language (it lower-cases but does not BCP-47 map).
+        var viDirective = TtsGateway.BuildDirective(chunk, options, RenderProviderKind.Generic);
+        Assert.Contains("Speak tiếng việt. Do not translate.", viDirective.Instruct);
+
+        var zhOptions = options with { Language = "中文" };
+        var zhDirective = TtsGateway.BuildDirective(chunk, zhOptions, RenderProviderKind.Generic);
+        Assert.Contains("Speak 中文. Do not translate.", zhDirective.Instruct);
+    }
+
+    [Fact]
+    public async Task SpeakAsync_elevenlabs_emits_mapped_voice_settings_speed_and_seed()
+    {
+        var handler = new StubHandler(_ => OkBytes(new byte[] { 10, 0, 20, 0 }, "application/octet-stream"));
+        var gw = new TtsGateway(
+            new HttpClient(handler),
+            () => new TtsProviderSettings(
+                TtsProviderKind.ElevenLabs,
+                "https://api.elevenlabs.io/v1",
+                "xi-secret",
+                "eleven_multilingual_v2",
+                "voice_default"));
+
+        var chunk = new ScriptChunk(4, "ELENA", "Hello!", "happy", 0.8, "", "pending");
+        await gw.SpeakAsync(chunk, new TtsOptions("elevenlabs", "cloud", "English", "voice_abc", null));
+
+        using var doc = JsonDocument.Parse(handler.LastBody!);
+        var root = doc.RootElement;
+        var vs = root.GetProperty("voice_settings");
+        Assert.Equal(0.44, vs.GetProperty("style").GetDouble());
+        Assert.Equal(0.36, vs.GetProperty("exaggeration").GetDouble());
+        // happy stability blends 0.60 toward 0.75 at intensity 0.8 -> 0.63.
+        Assert.Equal(0.63, vs.GetProperty("stability").GetDouble());
+        Assert.Equal(0.75, vs.GetProperty("similarity_boost").GetDouble());
+        Assert.Equal(1.05, root.GetProperty("speed").GetDouble());
+        Assert.Equal(
+            EmotionProsodyMapper.ComputeSeedHint(chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity),
+            root.GetProperty("seed").GetInt32());
+        // style_prompt is v3-only; multilingual_v2 must not receive it.
+        Assert.False(root.TryGetProperty("style_prompt", out _));
+    }
+
+    [Fact]
+    public async Task SpeakAsync_elevenlabs_explicit_take_seed_overrides_derived_seed()
+    {
+        var handler = new StubHandler(_ => OkBytes(new byte[] { 10, 0, 20, 0 }, "application/octet-stream"));
+        var gw = new TtsGateway(
+            new HttpClient(handler),
+            () => new TtsProviderSettings(
+                TtsProviderKind.ElevenLabs,
+                "https://api.elevenlabs.io/v1",
+                "xi-secret",
+                "eleven_multilingual_v2",
+                "voice_default"));
+
+        var chunk = new ScriptChunk(5, "MARCUS", "Fine.", "neutral", 0.5, "", "pending");
+        await gw.SpeakAsync(chunk, new TtsOptions("elevenlabs", "cloud", "English", "voice_abc", null, TakeSeed: 999));
+
+        using var doc = JsonDocument.Parse(handler.LastBody!);
+        Assert.Equal(999, doc.RootElement.GetProperty("seed").GetInt32());
+        // neutral @ 0.5 has no rate deviation, so speed is omitted entirely.
+        Assert.False(doc.RootElement.TryGetProperty("speed", out _));
+    }
+
+    [Fact]
+    public async Task SpeakAsync_sidecar_sends_additive_prosody_take_seed_and_language()
+    {
+        var handler = new StubHandler(_ => OkBytes(new byte[] { 82, 73, 70, 70 }));
+        var gw = new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200");
+
+        var chunk = new ScriptChunk(6, "ELENA", "Hello!", "happy", 0.8, "", "pending");
+        await gw.SpeakAsync(chunk, new TtsOptions("local", "auto", "English", "Ryan", null));
+
+        Assert.Equal("/tts/speak", handler.LastPathAndQuery);
+        using var doc = JsonDocument.Parse(handler.LastBody!);
+        var root = doc.RootElement;
+
+        // Legacy fields still present.
+        Assert.Equal("Hello!", root.GetProperty("text").GetString());
+        Assert.Equal("Ryan", root.GetProperty("voice").GetString());
+
+        // Additive M1 contract fields.
+        var prosody = root.GetProperty("prosody");
+        Assert.Equal("+5%", prosody.GetProperty("rate").GetString());
+        Assert.Equal("+1Hz", prosody.GetProperty("pitch").GetString());
+        Assert.Equal(
+            EmotionProsodyMapper.ComputeSeedHint(chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity),
+            root.GetProperty("take_seed").GetInt32());
+        Assert.Equal("en-US", root.GetProperty("language").GetString());
+    }
+
+    [Fact]
+    public async Task SpeakAsync_sidecar_neutral_chunk_omits_prosody_and_language_when_blank()
+    {
+        var handler = new StubHandler(_ => OkBytes(new byte[] { 82, 73, 70, 70 }));
+        var gw = new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200");
+
+        var chunk = new ScriptChunk(7, "ELENA", "Plain line.", "neutral", 0.5, "", "pending");
+        // neutral@0.5 carries no prosody deviation; the wire language is the
+        // BCP-47 code while the instruct hint keeps the raw label.
+        await gw.SpeakAsync(chunk, new TtsOptions("local", "auto", "Tiếng Việt", "Ryan", null));
+
+        using var doc = JsonDocument.Parse(handler.LastBody!);
+        var root = doc.RootElement;
+        Assert.Contains("Speak tiếng việt. Do not translate.", root.GetProperty("instruct").GetString() ?? "");
+        Assert.Equal("vi-VN", root.GetProperty("language").GetString());
+        Assert.False(root.TryGetProperty("prosody", out _));
+        Assert.True(root.GetProperty("take_seed").GetInt32() > 0);
+    }
+
+    [Fact]
     public async Task ListModelsAsync_elevenlabs_filters_tts_capable_models()
     {
         var payload = """
