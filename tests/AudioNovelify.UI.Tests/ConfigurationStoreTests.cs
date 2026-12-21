@@ -134,4 +134,73 @@ public class ConfigurationStoreTests : IDisposable
         Assert.Equal("", store.TtsApiKey);
         Assert.False(File.Exists(_configPath));
     }
+
+    // ---------- Image generation configuration (ImageStudio wiring, M2) ----------
+
+    [Fact]
+    public void Load_MissingFile_ImageDefaultsAreDisabled()
+    {
+        var store = new ConfigurationStore(Path.Combine(_dir, "missing2.json"));
+        Assert.Equal("none", store.ImageProvider);
+        Assert.Equal("", store.ImageGoogleApiKey);
+        Assert.Equal("http://127.0.0.1:8188", store.ImageComfyUiUrl);
+        Assert.Equal("", store.ImageComfyUiCheckpoint);
+        Assert.Equal("", store.ImageOutputDir);
+    }
+
+    [Fact]
+    public async Task ImageConfig_RoundTrips_WithDpapiProtectedKey()
+    {
+        var store = new ConfigurationStore(_configPath);
+        store.ImageProvider = "gemini";
+        store.ImageGoogleApiKey = "sk-image-secret";
+        store.ImageComfyUiUrl = "http://10.0.0.5:8188";
+        store.ImageComfyUiCheckpoint = "anythingV5.safetensors";
+        store.ImageOutputDir = Path.Combine(_dir, "out");
+        await store.SaveAsync();
+
+        var raw = await File.ReadAllTextAsync(_configPath);
+        Assert.DoesNotContain("sk-image-secret", raw);
+
+        var reloaded = new ConfigurationStore(_configPath);
+        Assert.Equal("gemini", reloaded.ImageProvider);
+        Assert.Equal("sk-image-secret", reloaded.ImageGoogleApiKey);
+        Assert.Equal("http://10.0.0.5:8188", reloaded.ImageComfyUiUrl);
+        Assert.Equal("anythingV5.safetensors", reloaded.ImageComfyUiCheckpoint);
+        Assert.Equal(Path.Combine(_dir, "out"), reloaded.ImageOutputDir);
+    }
+
+    [Fact]
+    public async Task ImageConfig_LegacyPlaintextKey_IsResavedProtected()
+    {
+        await File.WriteAllTextAsync(_configPath, """
+        {
+          "LlmProvider": "openai",
+          "ImageProvider": "gemini",
+          "ImageGoogleApiKey": "legacy-plain-image-key"
+        }
+        """);
+
+        var store = new ConfigurationStore(_configPath);
+        Assert.Equal("legacy-plain-image-key", store.ImageGoogleApiKey);
+
+        await store.SaveAsync();
+        var raw = await File.ReadAllTextAsync(_configPath);
+        Assert.DoesNotContain("legacy-plain-image-key", raw);
+
+        var reloaded = new ConfigurationStore(_configPath);
+        Assert.Equal("legacy-plain-image-key", reloaded.ImageGoogleApiKey);
+    }
+
+    [Fact]
+    public async Task ImageConfig_EmptyKey_IsStoredAsEmpty_NotDpapi()
+    {
+        var store = new ConfigurationStore(_configPath);
+        store.ImageProvider = "comfyui";
+        await store.SaveAsync();
+
+        using var doc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(_configPath));
+        var stored = doc.RootElement.GetProperty("ImageGoogleApiKey").GetString();
+        Assert.Equal("", stored);
+    }
 }

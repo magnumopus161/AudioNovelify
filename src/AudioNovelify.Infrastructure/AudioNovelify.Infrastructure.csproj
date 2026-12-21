@@ -11,5 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\AudioNovelify.CostStudio\AudioNovelify.CostStudio.csproj" />
   </ItemGroup>
 </Project>

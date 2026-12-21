@@ -37,7 +37,8 @@ public sealed class AppServices : IAsyncDisposable
         string sceneImagesDir,
         AudioMixer mixer,
         FfmpegRunner ffmpeg,
-        Func<string?> ffmpegPathResolver)
+        Func<string?> ffmpegPathResolver,
+        EditorTakeService takes)
     {
         Config = config;
         DbFactory = dbFactory;
@@ -63,6 +64,7 @@ public sealed class AppServices : IAsyncDisposable
         Mixer = mixer;
         Ffmpeg = ffmpeg;
         ResolveFfmpegPath = ffmpegPathResolver;
+        Takes = takes;
     }
 
     public ConfigurationStore Config { get; }
@@ -96,6 +98,13 @@ public sealed class AppServices : IAsyncDisposable
 
     /// <summary>Shared ffmpeg process runner with timeout support.</summary>
     public FfmpegRunner Ffmpeg { get; }
+
+    /// <summary>
+    /// Take-history bridge (M1): records finished renders as content-hash-keyed
+    /// takes and serves the editor's per-row A/B audition. Subscribed for the app
+    /// lifetime; disposed with the app.
+    /// </summary>
+    public EditorTakeService Takes { get; }
 
     /// <summary>Resolves the configured ffmpeg executable path, or null to auto-detect on PATH.</summary>
     private Func<string?> ResolveFfmpegPath { get; }
@@ -250,12 +259,26 @@ public sealed class AppServices : IAsyncDisposable
         var ffmpegRunner = new FfmpegRunner();
         Func<string?> getFfmpegPath = () => storage.Config.FfmpegPath;
 
+        // Take history (M1): subscribes to the shared progress bus and records each
+        // completed render as a content-hash-keyed take. Render options mirror the
+        // editor's RenderJob options so completion-saved takes and A/B audition
+        // compute the same key.
+        Func<TtsOptions> takeOptions = () => new TtsOptions(
+            storage.Config.TtsProvider, "cloud", "English",
+            string.IsNullOrWhiteSpace(storage.Config.Voice) ? "coral" : storage.Config.Voice,
+            null);
+        var takes = new EditorTakeService(
+            storage.DbFactory, progress,
+            [wavDir, Path.Combine(projectsDir, "wavs")],
+            takeOptions);
+        takes.StartAsync().GetAwaiter().GetResult();
+
         return new AppServices(
             storage.Config, storage.DbFactory, projects, jobs, http, queue, progress,
             tts, llm, lora, renderer, host,
             storage.DataDir, storage.DbPath, storage.StorageWarning,
             projectsDir, wavDir, designedVoicesDir, datasetsDir,
-            bgmLibraryDir, sceneImagesDir, mixer, ffmpegRunner, getFfmpegPath);
+            bgmLibraryDir, sceneImagesDir, mixer, ffmpegRunner, getFfmpegPath, takes);
     }
 
     public void LogError(string message)
@@ -389,6 +412,7 @@ public sealed class AppServices : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Host.DisposeAsync();
+        await Takes.DisposeAsync();
         Http.Dispose();
         SqliteConnection.ClearAllPools();
     }

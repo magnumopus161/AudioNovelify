@@ -14,6 +14,13 @@ public sealed class SetupComponent : Component
         "ElevenLabs",
     ];
 
+    private static readonly string[] ImageProviderLabels =
+    [
+        "None (skip image stage)",
+        "Google Gemini",
+        "ComfyUI (local)",
+    ];
+
     private static readonly LlmProviderKind[] LlmProviderKinds =
     [
         LlmProviderKind.OpenAiCompatible,
@@ -72,6 +79,12 @@ public sealed class SetupComponent : Component
         var (sceneImagesDir, setSceneImagesDir) = UseState(services.Config.SceneImagesDir);
         var (ffmpegPath, setFfmpegPath) = UseState(services.Config.FfmpegPath);
 
+        var (imageProvider, setImageProvider) = UseState(services.Config.ImageProvider);
+        var (imageGoogleApiKey, setImageGoogleApiKey) = UseState(services.Config.ImageGoogleApiKey);
+        var (imageComfyUiUrl, setImageComfyUiUrl) = UseState(services.Config.ImageComfyUiUrl);
+        var (imageComfyUiCheckpoint, setImageComfyUiCheckpoint) = UseState(services.Config.ImageComfyUiCheckpoint);
+        var (imageOutputDir, setImageOutputDir) = UseState(services.Config.ImageOutputDir);
+
         var (status, setStatus) = UseState("");
         var (isTesting, setIsTesting) = UseState(false);
         var (isAuthBusy, setIsAuthBusy) = UseState(false);
@@ -103,6 +116,17 @@ public sealed class SetupComponent : Component
         }
 
         static bool IsDisposed(Ref<bool> r) => r.Current;
+
+        static string NormalizeImageProvider(string provider)
+        {
+            var p = (provider ?? "").Trim().ToLowerInvariant();
+            return p switch
+            {
+                "gemini" or "google" => "gemini",
+                "comfyui" or "comfy" => "comfyui",
+                _ => "none",
+            };
+        }
 
         TtsProviderSettings BuildCurrentTtsSettings(
             string? providerOverride = null,
@@ -479,6 +503,11 @@ public sealed class SetupComponent : Component
                 services.Config.BgmLibraryDir = bgmLibraryDir.Trim();
                 services.Config.SceneImagesDir = sceneImagesDir.Trim();
                 services.Config.FfmpegPath = ffmpegPath.Trim();
+                services.Config.ImageProvider = NormalizeImageProvider(imageProvider);
+                services.Config.ImageGoogleApiKey = imageGoogleApiKey.Trim();
+                services.Config.ImageComfyUiUrl = imageComfyUiUrl.Trim();
+                services.Config.ImageComfyUiCheckpoint = imageComfyUiCheckpoint.Trim();
+                services.Config.ImageOutputDir = imageOutputDir.Trim();
                 await services.Config.SaveAsync();
 
                 var (_, refreshedMessage) = await services.Host.RefreshTtsStatusAsync();
@@ -706,6 +735,38 @@ public sealed class SetupComponent : Component
                 setFfmpegPath),
             StudioUI.MicroText("BGM mixing is voice-only when the library has no manifest or assets; scene images fall back to placeholder.png. Saved into config.json.")));
 
+        var imageProviderIdx = (imageProvider ?? "none").Trim().ToLowerInvariant() switch
+        {
+            "gemini" or "google" => 1,
+            "comfyui" or "comfy" => 2,
+            _ => 0,
+        };
+
+        var imagePanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Scene Images (ImageStudio)"),
+            VStack(6,
+                StudioUI.FieldLabel("Image Provider"),
+                ComboBox(ImageProviderLabels, imageProviderIdx, idx =>
+                {
+                    if (idx >= 0 && idx < ImageProviderLabels.Length)
+                        setImageProvider(idx switch { 1 => "gemini", 2 => "comfyui", _ => "none" });
+                }).StudioInput().HAlign(HorizontalAlignment.Stretch)),
+            imageProviderIdx == 1
+                ? PasswordBox(imageGoogleApiKey, setImageGoogleApiKey, placeholderText: "AI Studio API key")
+                    .Header("Google API Key")
+                    .StudioInput()
+                : imageProviderIdx == 2
+                    ? VStack(6,
+                        TextBox(imageComfyUiUrl, setImageComfyUiUrl, placeholderText: "http://127.0.0.1:8188", header: "ComfyUI Base URL").StudioInput(),
+                        TextBox(imageComfyUiCheckpoint, setImageComfyUiCheckpoint, placeholderText: "(provider default)", header: "Checkpoint (optional)").StudioInput())
+                    : StudioUI.MicroText("Image generation is disabled. Pick Gemini (cloud) or ComfyUI (local) to enable the pipeline image stage."),
+            StudioUI.PathInputRow(
+                imageOutputDir,
+                setImageOutputDir,
+                Path.Combine(services.ProjectsDir, "images"),
+                "Generated images output folder (empty = projects\\images)",
+                setImageOutputDir)));
+
         Element storageWarningCard = !string.IsNullOrWhiteSpace(services.StorageWarning)
             ? Border(
                     StudioUI.Columns(10,
@@ -733,7 +794,8 @@ public sealed class SetupComponent : Component
                 StudioUI.Columns(16,
                     (GridSize.Star(1), ttsPanel.VAlign(VerticalAlignment.Top)),
                     (GridSize.Star(1), llmPanel.VAlign(VerticalAlignment.Top))),
-                mediaPanel),
+                mediaPanel,
+                imagePanel),
             maxWidth: 1060);
     }
 

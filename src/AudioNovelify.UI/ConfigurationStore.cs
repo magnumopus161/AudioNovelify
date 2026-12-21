@@ -55,6 +55,21 @@ public sealed class ConfigurationStore
     /// </summary>
     public bool UseFullLlmAnnotation { get; set; }
 
+    /// <summary>Image generation provider: "none" (default, stage no-ops), "gemini" or "comfyui".</summary>
+    public string ImageProvider { get; set; } = "none";
+
+    /// <summary>Google (Gemini) API key for image generation. Stored DPAPI-protected like the other secrets.</summary>
+    public string ImageGoogleApiKey { get; set; } = "";
+
+    /// <summary>ComfyUI base URL for local image generation (e.g. http://127.0.0.1:8188).</summary>
+    public string ImageComfyUiUrl { get; set; } = "http://127.0.0.1:8188";
+
+    /// <summary>Optional ComfyUI checkpoint name (empty = provider default).</summary>
+    public string ImageComfyUiCheckpoint { get; set; } = "";
+
+    /// <summary>Output folder for generated images. Empty = projects\scene-images.</summary>
+    public string ImageOutputDir { get; set; } = "";
+
     internal static string ProtectSecret(string plaintext)
     {
         var bytes = ProtectedData.Protect(
@@ -134,6 +149,14 @@ public sealed class ConfigurationStore
             FfmpegPath = snapshot.FfmpegPath ?? "";
             if (snapshot.UseFullLlmAnnotation.HasValue)
                 UseFullLlmAnnotation = snapshot.UseFullLlmAnnotation.Value;
+            if (!string.IsNullOrEmpty(snapshot.ImageProvider))
+                ImageProvider = snapshot.ImageProvider;
+            if (snapshot.ImageGoogleApiKey is not null)
+                ImageGoogleApiKey = ReadSecret(snapshot.ImageGoogleApiKey);
+            if (!string.IsNullOrEmpty(snapshot.ImageComfyUiUrl))
+                ImageComfyUiUrl = snapshot.ImageComfyUiUrl;
+            ImageComfyUiCheckpoint = snapshot.ImageComfyUiCheckpoint ?? "";
+            ImageOutputDir = snapshot.ImageOutputDir ?? "";
         }
         catch (Exception ex)
         {
@@ -189,6 +212,11 @@ public sealed class ConfigurationStore
             SceneImagesDir = SceneImagesDir,
             FfmpegPath = FfmpegPath,
             UseFullLlmAnnotation = UseFullLlmAnnotation,
+            ImageProvider = ImageProvider,
+            ImageGoogleApiKey = string.IsNullOrEmpty(ImageGoogleApiKey) ? ImageGoogleApiKey : ProtectSecret(ImageGoogleApiKey),
+            ImageComfyUiUrl = ImageComfyUiUrl,
+            ImageComfyUiCheckpoint = ImageComfyUiCheckpoint,
+            ImageOutputDir = ImageOutputDir,
         };
 
         var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
@@ -218,5 +246,10 @@ public sealed class ConfigurationStore
         public string? SceneImagesDir { get; set; }
         public string? FfmpegPath { get; set; }
         public bool? UseFullLlmAnnotation { get; set; }
+        public string? ImageProvider { get; set; }
+        public string? ImageGoogleApiKey { get; set; }
+        public string? ImageComfyUiUrl { get; set; }
+        public string? ImageComfyUiCheckpoint { get; set; }
+        public string? ImageOutputDir { get; set; }
     }
 }

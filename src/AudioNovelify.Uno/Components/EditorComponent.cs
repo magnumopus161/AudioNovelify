@@ -1,7 +1,9 @@
 using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.Infrastructure.Takes;
 using AudioNovelify.UI.ViewModels;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Xaml;
@@ -25,6 +27,19 @@ public sealed class EditorComponent : Component
         var (percent, setPercent) = UseState(0);
         var (status, setStatus) = UseState("");
         var rowIdsRef = UseRef(new HashSet<int>());
+        // Take history (M1): chunk id -> that row's takes, newest first. Loaded on
+        // initial load and refreshed after each render completion; switching the
+        // active take updates the marker without any re-render.
+        var (takesByChunk, setTakesByChunk) = UseState(new Dictionary<int, IReadOnlyList<TakeRow>>());
+        // Chunk ids currently re-rendering (button disabled + "rendering" badge).
+        var (rerenderingIds, setRerenderingIds) = UseState(new HashSet<int>());
+
+        // The render options the editor uses for this project; shared by the queue
+        // path and the take-key derivation so both compute identical content hashes.
+        TtsOptions BuildRenderOptions() => new(
+            services.Config.TtsProvider, "cloud", "English",
+            string.IsNullOrWhiteSpace(services.Config.Voice) ? "coral" : services.Config.Voice,
+            null);
 
         async Task ReloadAsync(CancellationToken ct = default)
         {
@@ -33,6 +48,31 @@ public sealed class EditorComponent : Component
             rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
             setRows(loadedRows.ToList());
             setCharacters(loadedChars.ToList());
+            await LoadTakesAsync(loadedRows.ToList(), ct);
+        }
+
+        async Task LoadTakesAsync(List<ScriptRow> targetRows, CancellationToken ct = default)
+        {
+            try
+            {
+                var map = new Dictionary<int, IReadOnlyList<TakeRow>>();
+                foreach (var r in targetRows)
+                {
+                    var (_, key) = await services.Takes.ResolveKeyAsync(r.Id, ct);
+                    if (key is null)
+                        continue;
+                    var takes = await services.Takes.GetTakesForHashAsync(key.ChunkHash, ct);
+                    if (takes.Count > 0)
+                        map[r.Id] = takes;
+                }
+
+                if (map.Count > 0)
+                    setTakesByChunk(map);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Take history load failed: {ex.Message}");
+            }
         }
 
         UseEffect(() =>
@@ -50,6 +90,7 @@ public sealed class EditorComponent : Component
                     rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
                     setRows(loadedRows.ToList());
                     setCharacters(loadedChars.ToList());
+                    await LoadTakesAsync(loadedRows.ToList());
                 }
                 catch (Exception ex)
                 {
@@ -112,6 +153,7 @@ public sealed class EditorComponent : Component
                         return;
                     rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
                     setRows(loadedRows.ToList());
+                    await LoadTakesAsync(loadedRows.ToList());
                     projectCtx.RefreshProjects();
                 }
                 catch (Exception ex)
@@ -127,6 +169,92 @@ public sealed class EditorComponent : Component
                 disposed = true;
             };
         }, [done, total, project.Id]);
+
+        // Re-render one chunk as a NEW take (M1 atomic fix loop): BatchRenderer with
+        // an explicit single-chunk id list. The renderer skips 'done' rows unless
+        // forced, so the row is flipped back to 'pending' first; the take store
+        // keeps every old take and marks the new one active. Switching the active
+        // take later never re-renders anything.
+        async Task RerenderTakeAsync(ScriptRow row)
+        {
+            if (rerenderingIds.Contains(row.Id))
+                return;
+
+            setRerenderingIds(new HashSet<int>(rerenderingIds) { row.Id });
+            try
+            {
+                await SetRowStatusAsync(project.Id, row.Id, "pending");
+                setTotal(1);
+                setDone(0);
+                setPercent(0);
+                setStatus($"Re-rendering chunk {row.Id} as a new take...");
+
+                services.EnsureProjectDirs(project.Id);
+                var profiles = (await services.Projects.GetCharactersAsync(project.Id))
+                    .Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))
+                    .ToList();
+                services.Queue.Enqueue(new RenderJob(
+                    [row.Id],
+                    BuildRenderOptions(),
+                    ProjectId: project.Id,
+                    WavDir: services.ProjectWavDir(project.Id),
+                    Characters: profiles));
+            }
+            catch (Exception ex)
+            {
+                setStatus($"Re-render failed: {ex.Message}");
+            }
+            finally
+            {
+                setRerenderingIds(new HashSet<int>(rerenderingIds).Where(id => id != row.Id).ToHashSet());
+            }
+        }
+
+        // A/B audition: mark one take active for this row's content-hash family.
+        // Pure marker switch in TakeStore - no re-render, no file movement.
+        async Task SwitchActiveTakeAsync(int takeId)
+        {
+            try
+            {
+                var ok = await services.Takes.SetActiveTakeAsync(takeId);
+                setStatus(ok
+                    ? $"Active take switched to #{takeId}."
+                    : $"Take #{takeId} was not found.");
+                await RefreshTakesAsync();
+            }
+            catch (Exception ex)
+            {
+                setStatus($"Take switch failed: {ex.Message}");
+            }
+        }
+
+        async Task RefreshTakesAsync(CancellationToken ct = default)
+        {
+            try
+            {
+                var currentRows = await services.Projects.GetScriptRowsAsync(project.Id, ct);
+                await LoadTakesAsync(currentRows.ToList(), ct);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Take refresh failed: {ex.Message}");
+            }
+        }
+
+        // Direct status write for the re-render flip: ProjectStore has no per-row
+        // status setter and belongs to another thread's scope.
+        async Task SetRowStatusAsync(int projectId, int rowId, string status)
+        {
+            await SqliteStorageHelper.ExecuteWriteAsync(services.DbFactory, async db =>
+            {
+                var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == rowId && r.ProjectId == projectId);
+                if (row is not null)
+                {
+                    row.Status = status;
+                    await db.SaveChangesAsync();
+                }
+            });
+        }
 
         async Task RenderPendingAsync()
         {
@@ -163,7 +291,7 @@ public sealed class EditorComponent : Component
                 setPercent(0);
                 services.Queue.Enqueue(new RenderJob(
                     ids,
-                    new TtsOptions(services.Config.TtsProvider, "cloud", "English", fallbackVoice, null),
+                    BuildRenderOptions(),
                     ProjectId: project.Id,
                     WavDir: services.ProjectWavDir(project.Id),
                     Characters: profiles));
@@ -236,13 +364,55 @@ public sealed class EditorComponent : Component
                         _ => BadgeTone.Neutral,
                     };
 
-                    return StudioUI.ListRow(StudioUI.Columns(12,
-                        (GridSize.Px(54), StudioUI.Badge($"#{r.Id}").VAlign(VerticalAlignment.Center)),
-                        (GridSize.Star(1), VStack(4,
-                            StudioUI.BodyText(EditorViewModel.DisplayLine(r)),
-                            StudioUI.MicroText(voiceBadge))),
-                        (GridSize.Auto, StudioUI.Badge(EditorViewModel.StatusText(r.Status), statusTone).VAlign(VerticalAlignment.Center))))
-                        .WithKey($"ed-{r.Id}");
+                    // Take history (M1): this row's takes for the CURRENT content
+                    // hash (same key the completion-save path computes). Old takes
+                    // are never deleted; the active one carries the marker.
+                    takesByChunk.TryGetValue(r.Id, out var rowTakes);
+                    Element takeControls = Empty();
+                    if (rowTakes is { Count: > 0 })
+                    {
+                        string[] takeLabels = rowTakes
+                            .Select((t, i) => $"Take {i + 1} · #{t.Id} · {t.CreatedAtUtc:MMM d HH:mm} {(t.IsActive ? "(active)" : "")}")
+                            .ToArray();
+                        var activeIdx = -1;
+                        for (var i = 0; i < rowTakes.Count; i++)
+                        {
+                            if (rowTakes[i].IsActive)
+                            {
+                                activeIdx = i;
+                                break;
+                            }
+                        }
+                        takeControls = VStack(6,
+                            HStack(6,
+                                StudioUI.Badge($"{rowTakes.Count} takes", BadgeTone.Accent),
+                                activeIdx >= 0
+                                    ? StudioUI.Badge($"Active: #{rowTakes[activeIdx].Id}", BadgeTone.Success)
+                                    : StudioUI.Badge("No active take", BadgeTone.Warning)),
+                            ComboBox(takeLabels, Math.Max(activeIdx, 0), idx =>
+                            {
+                                var picked = rowTakes[idx];
+                                if (!picked.IsActive)
+                                    _ = SwitchActiveTakeAsync(picked.Id);
+                            }).StudioInput(),
+                            StudioUI.MicroText(rowTakes[0].WavPath));
+                    }
+
+                    var isRerendering = rerenderingIds.Contains(r.Id);
+
+                    return StudioUI.ListRow(VStack(8,
+                        StudioUI.Columns(12,
+                            (GridSize.Px(54), StudioUI.Badge($"#{r.Id}").VAlign(VerticalAlignment.Center)),
+                            (GridSize.Star(1), VStack(4,
+                                StudioUI.BodyText(EditorViewModel.DisplayLine(r)),
+                                StudioUI.MicroText(voiceBadge))),
+                            (GridSize.Auto, StudioUI.Badge(isRerendering ? "Re-rendering" : EditorViewModel.StatusText(r.Status), isRerendering ? BadgeTone.Accent : statusTone).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Auto, Button("Re-render", () => _ = RerenderTakeAsync(r))
+                                .SecondaryButton()
+                                .IsEnabled(!isRerendering)
+                                .VAlign(VerticalAlignment.Center)))
+                        .WithKey($"ed-{r.Id}"),
+                        isRerendering ? Empty() : takeControls));
                 })
             ));
 
