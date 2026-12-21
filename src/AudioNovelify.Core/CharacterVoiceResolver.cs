@@ -11,21 +11,28 @@ public sealed record ResolvedVoice(
     string Voice,
     string ReferenceWavPath);
 
-public static class CharacterVoiceResolver
+/// <summary>
+/// Instance resolver built once from the character profiles; Resolve is O(chain length).
+/// </summary>
+public sealed class CharacterVoiceResolverInstance
 {
-    public static ResolvedVoice Resolve(
-        string speaker,
+    private readonly Dictionary<string, CharacterVoiceProfile> _byName;
+    private readonly VoiceMap _voiceMap;
+    private readonly string _fallbackVoice;
+
+    public CharacterVoiceResolverInstance(
         IEnumerable<CharacterVoiceProfile> characters,
         string fallbackVoice)
     {
-        var trimmedSpeaker = (speaker ?? string.Empty).Trim();
-        var byName = new Dictionary<string, CharacterVoiceProfile>(StringComparer.OrdinalIgnoreCase);
+        _fallbackVoice = fallbackVoice ?? string.Empty;
+        _byName = new Dictionary<string, CharacterVoiceProfile>(StringComparer.OrdinalIgnoreCase);
+        ArgumentNullException.ThrowIfNull(characters);
         foreach (var ch in characters)
         {
             var name = (ch.Name ?? string.Empty).Trim();
             if (name.Length == 0)
                 continue;
-            byName[name] = ch with
+            _byName[name] = ch with
             {
                 Name = name,
                 Voice = (ch.Voice ?? string.Empty).Trim(),
@@ -35,40 +42,58 @@ public static class CharacterVoiceResolver
         }
 
         var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ch in byName.Values)
+        foreach (var ch in _byName.Values)
         {
             if (string.IsNullOrWhiteSpace(ch.AliasOf))
                 continue;
-            var target = byName.TryGetValue(ch.AliasOf, out var targetProfile)
+            var target = _byName.TryGetValue(ch.AliasOf, out var targetProfile)
                 ? targetProfile.Name
                 : ch.AliasOf;
             aliases[ch.Name] = target;
         }
+        _voiceMap = new VoiceMap(aliases);
+    }
 
-        var startKey = byName.TryGetValue(trimmedSpeaker, out var initialProfile)
+    public ResolvedVoice Resolve(string speaker)
+    {
+        var trimmedSpeaker = (speaker ?? string.Empty).Trim();
+        var startKey = _byName.TryGetValue(trimmedSpeaker, out var initialProfile)
             ? initialProfile.Name
             : trimmedSpeaker;
-        var effectiveSpeaker = new VoiceMap(aliases).ResolveTarget(startKey);
+        var effectiveSpeaker = _voiceMap.ResolveTarget(startKey);
 
-        if (byName.TryGetValue(effectiveSpeaker, out var resolved))
+        if (_byName.TryGetValue(effectiveSpeaker, out var resolved))
         {
             return new ResolvedVoice(
                 resolved.Name,
-                NonEmptyOrFallback(resolved.Voice, fallbackVoice),
+                NonEmptyOrFallback(resolved.Voice, _fallbackVoice),
                 resolved.ReferenceWavPath);
         }
 
-        if (byName.TryGetValue(trimmedSpeaker, out var original))
+        if (_byName.TryGetValue(trimmedSpeaker, out var original))
         {
             return new ResolvedVoice(
                 original.Name,
-                NonEmptyOrFallback(original.Voice, fallbackVoice),
+                NonEmptyOrFallback(original.Voice, _fallbackVoice),
                 original.ReferenceWavPath);
         }
 
-        return new ResolvedVoice(effectiveSpeaker, fallbackVoice, string.Empty);
+        return new ResolvedVoice(effectiveSpeaker, _fallbackVoice, string.Empty);
     }
 
     private static string NonEmptyOrFallback(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+}
+
+public static class CharacterVoiceResolver
+{
+    /// <summary>
+    /// Static convenience that rebuilds the profile lookup per call.
+    /// For hot paths construct a CharacterVoiceResolverInstance once and call Resolve repeatedly.
+    /// </summary>
+    public static ResolvedVoice Resolve(
+        string speaker,
+        IEnumerable<CharacterVoiceProfile> characters,
+        string fallbackVoice) =>
+        new CharacterVoiceResolverInstance(characters, fallbackVoice).Resolve(speaker);
 }

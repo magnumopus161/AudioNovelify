@@ -26,7 +26,8 @@ public sealed class LoraGateway(HttpClient http, string sidecarBaseUrl)
 
     public async Task<LoraStatus> GetStatusAsync(string jobId, CancellationToken ct = default)
     {
-        using var res = await http.GetAsync(Base + $"/lora/status/{jobId}", ct);
+        // Escape the id: raw interpolation allowed path/traversal injection into the URL.
+        using var res = await http.GetAsync(Base + "/lora/status/" + Uri.EscapeDataString(jobId), ct);
         res.EnsureSuccessStatusCode();
         using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         var r = doc.RootElement;

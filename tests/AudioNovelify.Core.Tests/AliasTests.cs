@@ -26,4 +26,26 @@ public sealed class AliasTests
         });
         Assert.Equal("A", map.ResolveTarget("A"));
     }
+
+    [Fact]
+    public void VoiceMap_copies_constructor_dictionary()
+    {
+        var source = new Dictionary<string, string>
+        {
+            ["A"] = "B",
+        };
+        var map = new VoiceMap(source);
+        source["B"] = "C"; // mutate caller's dictionary after construction
+        Assert.Equal("B", map.ResolveTarget("A")); // map keeps the snapshot
+    }
+
+    [Fact]
+    public void ResolveTarget_is_case_insensitive()
+    {
+        var map = new VoiceMap(new Dictionary<string, string>
+        {
+            ["Young Elena"] = "Elena",
+        });
+        Assert.Equal("Elena", map.ResolveTarget("YOUNG ELENA"));
+    }
 }

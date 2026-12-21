@@ -58,8 +58,16 @@ public static class NovelDbInitializer
 
                 if (isFileBacked)
                 {
-                    await ExecuteNonQueryAsync(conn, "PRAGMA wal_checkpoint(TRUNCATE);", ct);
-                    await ExecuteNonQueryAsync(conn, "PRAGMA journal_mode = DELETE;", ct);
+                    // Only switch journal mode when the database is actually WAL, and only
+                    // inside this retried loop: forcing journal_mode=DELETE on every startup
+                    // took an exclusive lock and failed (or stalled) whenever another process
+                    // had the file open. A non-WAL database is left untouched.
+                    var currentMode = await ExecuteScalarTextAsync(conn, "PRAGMA journal_mode;", ct);
+                    if (string.Equals(currentMode, "wal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await ExecuteNonQueryAsync(conn, "PRAGMA wal_checkpoint(TRUNCATE);", ct);
+                        await ExecuteNonQueryAsync(conn, "PRAGMA journal_mode = DELETE;", ct);
+                    }
                 }
 
                 await ExecuteNonQueryAsync(conn, """
@@ -127,6 +135,15 @@ public static class NovelDbInitializer
                     ON "scripts" ("ProjectId");
                     """, ct);
 
+                // Claim timestamp for stuck-row recovery (JobStore). Nullable: only rows
+                // actively marked "generating" carry a timestamp.
+                if (!await ColumnExistsAsync(conn, "scripts", "StartedAtUtc", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "scripts" ADD COLUMN "StartedAtUtc" TEXT NULL;
+                        """, ct);
+                }
+
                 break;
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode is 14 or 5 or 8)
@@ -159,7 +176,58 @@ public static class NovelDbInitializer
             }
         }
 
-        await MigrateLegacyOrphansAsync(db, defaultVoice, legacyAliases, legacyVoiceAssignments, ct);
+        // Legacy orphan migration runs INSIDE the retry loop (transient lock/readonly errors
+        // are retried) and only when the target is unambiguous, so orphans are never dumped
+        // into an arbitrary lowest-Id project while several real projects exist.
+        for (var attempt = 0; ; attempt++)
+        {
+            var wasClosed = conn.State == ConnectionState.Closed;
+            try
+            {
+                if (wasClosed)
+                    await db.Database.OpenConnectionAsync(ct);
+
+                if (isFileBacked)
+                {
+                    if (SqliteStorageHelper.IsConnectionReadOnly(conn))
+                        throw new SqliteException($"Database '{dataSource}' was opened read-only by SQLite.", 8, 8);
+
+                    await ExecuteNonQueryAsync(conn, "PRAGMA busy_timeout = 10000;", ct);
+                    await ExecuteNonQueryAsync(conn, "PRAGMA foreign_keys = ON;", ct);
+                }
+
+                await MigrateLegacyOrphansAsync(db, defaultVoice, legacyAliases, legacyVoiceAssignments, ct);
+                break;
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode is 14 or 5 or 8)
+            {
+                if (attempt >= RetryDelaysMs.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"Unable to migrate legacy orphan rows in SQLite database at '{dataSource}' (SQLite error {ex.SqliteErrorCode}/{ex.SqliteExtendedErrorCode}): {ex.Message}",
+                        ex);
+                }
+
+                Trace.TraceWarning(
+                    $"SQLite error {ex.SqliteErrorCode}/{ex.SqliteExtendedErrorCode} migrating orphans in '{dataSource}' (attempt {attempt + 1}/{RetryDelaysMs.Length + 1}): {ex.Message}");
+
+                if (wasClosed && conn.State != ConnectionState.Closed)
+                    await db.Database.CloseConnectionAsync();
+
+                if (isFileBacked)
+                {
+                    SqliteStorageHelper.EnsureFileWritable(dataSource);
+                    SqliteConnection.ClearAllPools();
+                }
+
+                await Task.Delay(RetryDelaysMs[attempt], ct);
+            }
+            finally
+            {
+                if (wasClosed && conn.State != ConnectionState.Closed)
+                    await db.Database.CloseConnectionAsync();
+            }
+        }
     }
 
     private static async Task MigrateLegacyOrphansAsync(
@@ -172,6 +240,18 @@ public static class NovelDbInitializer
         var orphans = await db.ScriptRows.Where(r => r.ProjectId == null).ToListAsync(ct);
         if (orphans.Count == 0)
             return;
+
+        // Only migrate when the target is unambiguous: exactly one project exists (the orphans
+        // belong there) or no projects exist at all (a fresh legacy database). With multiple
+        // projects there is no safe target; leave the orphans alone rather than dumping every
+        // row into an arbitrary lowest-Id project.
+        var projectCount = await db.Projects.CountAsync(ct);
+        if (projectCount > 1)
+        {
+            Trace.TraceWarning(
+                $"Skipping legacy orphan migration: {orphans.Count} unassigned script row(s) found but {projectCount} projects exist; resolve project assignment manually.");
+            return;
+        }
 
         var effectiveDefaultVoice = (defaultVoice ?? "").Trim();
         var project = await db.Projects.OrderBy(p => p.Id).FirstOrDefaultAsync(ct);
@@ -252,6 +332,14 @@ public static class NovelDbInitializer
                 dict[key] = v?.Trim() ?? "";
         }
         return dict;
+    }
+
+    private static async Task<string?> ExecuteScalarTextAsync(System.Data.Common.DbConnection conn, string sql, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is null or DBNull ? null : Convert.ToString(result);
     }
 
     private static async Task ExecuteNonQueryAsync(System.Data.Common.DbConnection conn, string sql, CancellationToken ct)

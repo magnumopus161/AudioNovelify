@@ -156,7 +156,11 @@ public sealed class AppServices : IAsyncDisposable
         var progress = new UiProgress();
         var tts = new TtsGateway(http, getTtsSettings);
         var llm = new LlmGateway(http, getLlmSettings, storage.DataDir);
-        var lora = new LoraGateway(http, "http://127.0.0.1:4200");
+        // Sidecar URL is configurable; fall back to the local default when unset.
+        var sidecarUrl = string.IsNullOrWhiteSpace(storage.Config.SidecarUrl)
+            ? "http://127.0.0.1:4200"
+            : storage.Config.SidecarUrl.Trim();
+        var lora = new LoraGateway(http, sidecarUrl);
         var renderer = new BatchRenderer(tts, storage.DbFactory, wavDir);
         var host = new AppHost(tts, getTtsSettings, queue, renderer, jobs, progress, storage.DataDir, storage.StorageWarning);
 

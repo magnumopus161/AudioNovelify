@@ -478,12 +478,61 @@ public static class LlmJsonHelper
             return fallback;
 
         var cleaned = StripMarkdownFences(raw);
-        var start = cleaned.IndexOf(openChar);
-        var end = cleaned.LastIndexOf(closeChar);
-        if (start >= 0 && end >= start)
-            return cleaned[start..(end + 1)];
+
+        // Scan for the first balanced, string-aware JSON value. First-bracket to
+        // last-bracket slicing produced invalid JSON whenever the surrounding prose
+        // contained brackets of its own.
+        for (var start = 0; start < cleaned.Length; start++)
+        {
+            if (cleaned[start] != openChar)
+                continue;
+
+            var end = FindBalancedEnd(cleaned, start, openChar, closeChar);
+            if (end >= 0)
+                return cleaned[start..(end + 1)];
+        }
 
         return cleaned.Length == 0 ? fallback : cleaned;
+    }
+
+    private static int FindBalancedEnd(string text, int start, char openChar, char closeChar)
+    {
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = start; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inString)
+            {
+                if (escaped)
+                    escaped = false;
+                else if (ch == '\\')
+                    escaped = true;
+                else if (ch == '"')
+                    inString = false;
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                inString = true;
+            }
+            else if (ch == openChar)
+            {
+                depth++;
+            }
+            else if (ch == closeChar)
+            {
+                depth--;
+                if (depth == 0)
+                    return i;
+                if (depth < 0)
+                    return -1;
+            }
+        }
+
+        return -1;
     }
 
     private static string StripMarkdownFences(string raw)

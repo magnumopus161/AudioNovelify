@@ -5,6 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
     <ProjectReference Include="..\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />

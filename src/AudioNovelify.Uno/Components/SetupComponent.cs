@@ -67,6 +67,7 @@ public sealed class SetupComponent : Component
         var (llmCliPath, setLlmCliPath) = UseState(services.Config.LlmCliPath);
         var (annotatePromptPath, setAnnotatePromptPath) = UseState(services.Config.AnnotatePromptPath);
         var (reviewPromptPath, setReviewPromptPath) = UseState(services.Config.ReviewPromptPath);
+        var (sidecarUrl, setSidecarUrl) = UseState(services.Config.SidecarUrl);
 
         var (status, setStatus) = UseState("");
         var (isTesting, setIsTesting) = UseState(false);
@@ -84,9 +85,21 @@ public sealed class SetupComponent : Component
         var (llmModelsHint, setLlmModelsHint) = UseState("");
         var (llmCustomModelMode, setLlmCustomModelMode) = UseState(false);
 
-        var (ttsModelReqId, _) = UseState(new int[1]);
-        var (llmModelReqId, _) = UseState(new int[1]);
-        var (disposedRef, _) = UseState(new bool[1]);
+        // Mutable counters/flags held in refs (not state) so async callbacks can
+        // read and write them without triggering re-renders. Refs are shared
+        // across renders, which is what makes them safe for in-flight callbacks.
+        var ttsModelReqId = UseRef(0);
+        var llmModelReqId = UseRef(0);
+        var disposedRef = UseRef(true);
+
+        static int IncrementReq(Ref<int> r)
+        {
+            var next = r.Current + 1;
+            r.Current = next;
+            return next;
+        }
+
+        static bool IsDisposed(Ref<bool> r) => r.Current;
 
         TtsProviderSettings BuildCurrentTtsSettings(
             string? providerOverride = null,
@@ -116,7 +129,7 @@ public sealed class SetupComponent : Component
 
         async Task RefreshTtsModelsAsync(TtsProviderSettings settings, bool updateBanner = false)
         {
-            var reqId = Interlocked.Increment(ref ttsModelReqId[0]);
+            var reqId = IncrementReq(ttsModelReqId);
             setTtsModelsBusy(true);
             setTtsModelsHint("Detecting TTS models...");
             if (updateBanner)
@@ -126,7 +139,7 @@ public sealed class SetupComponent : Component
             {
                 var probe = new TtsGateway(services.Http, () => settings);
                 var result = await probe.ListModelsAsync(settings);
-                if (disposedRef[0] || reqId != Volatile.Read(ref ttsModelReqId[0]))
+                if (disposedRef.Current || reqId != ttsModelReqId.Current)
                     return;
 
                 var models = result.Models.ToArray();
@@ -152,7 +165,7 @@ public sealed class SetupComponent : Component
             }
             catch (Exception ex)
             {
-                if (disposedRef[0] || reqId != Volatile.Read(ref ttsModelReqId[0]))
+                if (disposedRef.Current || reqId != ttsModelReqId.Current)
                     return;
 
                 var hint = $"Auto-detect failed: {ex.Message}";
@@ -163,14 +176,14 @@ public sealed class SetupComponent : Component
             }
             finally
             {
-                if (!disposedRef[0] && reqId == Volatile.Read(ref ttsModelReqId[0]))
+                if (!disposedRef.Current && reqId == ttsModelReqId.Current)
                     setTtsModelsBusy(false);
             }
         }
 
         async Task RefreshLlmModelsAsync(LlmProviderSettings settings, bool updateBanner = false)
         {
-            var reqId = Interlocked.Increment(ref llmModelReqId[0]);
+            var reqId = IncrementReq(llmModelReqId);
             setLlmModelsBusy(true);
             setLlmModelsHint("Detecting LLM models...");
             if (updateBanner)
@@ -179,7 +192,7 @@ public sealed class SetupComponent : Component
             try
             {
                 var result = await services.Llm.ListModelsAsync(settings);
-                if (disposedRef[0] || reqId != Volatile.Read(ref llmModelReqId[0]))
+                if (disposedRef.Current || reqId != llmModelReqId.Current)
                     return;
 
                 var models = result.Models.ToArray();
@@ -209,7 +222,7 @@ public sealed class SetupComponent : Component
             }
             catch (Exception ex)
             {
-                if (disposedRef[0] || reqId != Volatile.Read(ref llmModelReqId[0]))
+                if (disposedRef.Current || reqId != llmModelReqId.Current)
                     return;
 
                 var hint = $"Auto-detect failed: {ex.Message}";
@@ -220,17 +233,17 @@ public sealed class SetupComponent : Component
             }
             finally
             {
-                if (!disposedRef[0] && reqId == Volatile.Read(ref llmModelReqId[0]))
+                if (!disposedRef.Current && reqId == llmModelReqId.Current)
                     setLlmModelsBusy(false);
             }
         }
 
         UseEffect(() =>
         {
-            disposedRef[0] = false;
+            disposedRef.Current = false;
             void OnStatusChanged(string s)
             {
-                if (!disposedRef[0])
+                if (!disposedRef.Current)
                     setTtsStatus(s);
             }
 
@@ -242,12 +255,12 @@ public sealed class SetupComponent : Component
                 try
                 {
                     var initial = await services.Llm.CheckStatusAsync(BuildCurrentLlmSettings());
-                    if (!disposedRef[0])
+                    if (!disposedRef.Current)
                         setLlmAuth(initial);
                 }
                 catch (Exception ex)
                 {
-                    if (!disposedRef[0])
+                    if (!disposedRef.Current)
                         setLlmAuth(new LlmAuthStatus(false, false, $"Status check failed: {ex.Message}"));
                 }
             }
@@ -258,7 +271,7 @@ public sealed class SetupComponent : Component
 
             return () =>
             {
-                disposedRef[0] = true;
+                disposedRef.Current = true;
                 services.Host.TtsStatusChanged -= OnStatusChanged;
             };
         }, []);
@@ -457,6 +470,9 @@ public sealed class SetupComponent : Component
                 services.Config.LlmCliPath = llmCliPath;
                 services.Config.AnnotatePromptPath = annotatePromptPath;
                 services.Config.ReviewPromptPath = reviewPromptPath;
+                services.Config.SidecarUrl = string.IsNullOrWhiteSpace(sidecarUrl)
+                    ? "http://127.0.0.1:4200"
+                    : sidecarUrl.Trim();
                 await services.Config.SaveAsync();
 
                 var (_, refreshedMessage) = await services.Host.RefreshTtsStatusAsync();
@@ -658,7 +674,8 @@ public sealed class SetupComponent : Component
             llmConfigFields,
             StudioUI.Divider(),
             StudioUI.PathInputRow(annotatePromptPath, setAnnotatePromptPath, "(default)", "Annotate prompt file", setAnnotatePromptPath),
-            StudioUI.PathInputRow(reviewPromptPath, setReviewPromptPath, "(default)", "Review prompt file", setReviewPromptPath)
+            StudioUI.PathInputRow(reviewPromptPath, setReviewPromptPath, "(default)", "Review prompt file", setReviewPromptPath),
+            TextBox(sidecarUrl, setSidecarUrl, placeholderText: "http://127.0.0.1:4200", header: "LoRA Sidecar URL (optional)").StudioInput()
         ));
 
         Element storageWarningCard = !string.IsNullOrWhiteSpace(services.StorageWarning)

@@ -11,6 +11,14 @@ public static class Timeline
         int pauseBetweenSpeakersMs = PauseBetweenSpeakersMs,
         int pauseSameSpeakerMs = PauseSameSpeakerMs)
     {
+        ArgumentNullException.ThrowIfNull(chunks);
+        ArgumentNullException.ThrowIfNull(durationsMs);
+
+        if (chunks.Count != durationsMs.Count)
+            throw new ArgumentException(
+                $"Chunk count ({chunks.Count}) must match duration count ({durationsMs.Count}).",
+                nameof(durationsMs));
+
         var starts = new List<int>(chunks.Count);
         var cursor = 0;
         for (var i = 0; i < chunks.Count; i++)
@@ -18,13 +26,15 @@ public static class Timeline
             if (i > 0)
             {
                 var gap = chunks[i - 1].PauseAfterMs
-                    ?? (chunks[i].Speaker == chunks[i - 1].Speaker
+                    ?? (string.Equals(chunks[i].Speaker, chunks[i - 1].Speaker, StringComparison.OrdinalIgnoreCase)
                         ? pauseSameSpeakerMs
                         : pauseBetweenSpeakersMs);
+                if (gap < 0)
+                    gap = 0;
                 cursor += gap;
             }
             starts.Add(cursor);
-            cursor += durationsMs[i];
+            cursor += Math.Max(0, durationsMs[i]);
         }
         return starts;
     }

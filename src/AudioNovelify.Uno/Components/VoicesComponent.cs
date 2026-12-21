@@ -128,8 +128,11 @@ public sealed class VoicesComponent : Component
                 services.EnsureProjectDirs(project.Id);
                 var voicesDir = services.ProjectVoicesDir(project.Id);
 
+                // Accumulated results; each character is persisted as soon as it
+                // succeeds so one failure cannot lose the others' work.
                 var updated = new List<CharacterRow>(current.Count);
                 var generatedCount = 0;
+                var failedNames = new List<string>();
 
                 foreach (var ch in current)
                 {
@@ -139,40 +142,57 @@ public sealed class VoicesComponent : Component
                         continue;
                     }
 
-                    var samples = scriptRows
-                        .Where(r => string.Equals(r.Speaker, ch.Name, StringComparison.OrdinalIgnoreCase))
-                        .Select(r => r.Text)
-                        .Take(20)
-                        .ToList();
-                    var persona = await personaSvc.GenerateAsync(ch.Name, samples);
-                    var sampleText = string.IsNullOrWhiteSpace(persona.SampleText)
-                        ? $"Hello, I am {ch.Name}."
-                        : persona.SampleText;
-                    var wav = await services.Tts.VoiceDesignAsync(persona.Description, sampleText);
-                    var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
-                    var refPath = Path.Combine(voicesDir, $"{safeName}.wav");
-                    await File.WriteAllBytesAsync(refPath, wav);
-
-                    updated.Add(new CharacterRow
+                    try
                     {
-                        Id = ch.Id,
-                        ProjectId = ch.ProjectId,
-                        Name = ch.Name,
-                        Voice = ch.Voice,
-                        AliasOf = ch.AliasOf,
-                        PersonaDescription = persona.Description,
-                        SampleText = sampleText,
-                        ReferenceWavPath = refPath,
-                        Notes = ch.Notes,
-                    });
-                    generatedCount++;
+                        var samples = scriptRows
+                            .Where(r => string.Equals(r.Speaker, ch.Name, StringComparison.OrdinalIgnoreCase))
+                            .Select(r => r.Text)
+                            .Take(20)
+                            .ToList();
+                        var persona = await personaSvc.GenerateAsync(ch.Name, samples);
+                        var sampleText = string.IsNullOrWhiteSpace(persona.SampleText)
+                            ? $"Hello, I am {ch.Name}."
+                            : persona.SampleText;
+                        var wav = await services.Tts.VoiceDesignAsync(persona.Description, sampleText);
+                        var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
+                        var refPath = Path.Combine(voicesDir, $"{safeName}.wav");
+                        await File.WriteAllBytesAsync(refPath, wav);
+
+                        updated.Add(new CharacterRow
+                        {
+                            Id = ch.Id,
+                            ProjectId = ch.ProjectId,
+                            Name = ch.Name,
+                            Voice = ch.Voice,
+                            AliasOf = ch.AliasOf,
+                            PersonaDescription = persona.Description,
+                            SampleText = sampleText,
+                            ReferenceWavPath = refPath,
+                            Notes = ch.Notes,
+                        });
+
+                        // Incremental save: persist this character's result before
+                        // moving to the next one.
+                        await services.Projects.SaveCharactersAsync(project.Id, updated);
+                        generatedCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        // One bad character should not abort the rest of the loop.
+                        failedNames.Add(ch.Name);
+                        System.Diagnostics.Trace.TraceWarning(
+                            $"Persona generation failed for '{ch.Name}': {ex.Message}");
+                        updated.Add(ch);
+                        await services.Projects.SaveCharactersAsync(project.Id, updated);
+                    }
                 }
 
-                await services.Projects.SaveCharactersAsync(project.Id, updated);
                 var reloaded = await services.Projects.GetCharactersAsync(project.Id);
                 setCharacters(reloaded.ToList());
                 projectCtx.RefreshProjects();
-                setStatus($"Generated {generatedCount} character voice personas.");
+                setStatus(failedNames.Count == 0
+                    ? $"Generated {generatedCount} character voice personas."
+                    : $"Generated {generatedCount} persona(s); failed: {string.Join(", ", failedNames)}.");
             }, "Persona generation failed");
 
         Task DesignForCharacterAsync(CharacterRow ch) =>
@@ -228,6 +248,7 @@ public sealed class VoicesComponent : Component
         var profiles = characters
             .Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))
             .ToList();
+        var voiceResolver = new CharacterVoiceResolverInstance(profiles, fallbackVoice);
 
         var actions = HStack(8,
             isBusy ? ProgressIndeterminate().Width(100) : Empty(),
@@ -252,7 +273,7 @@ public sealed class VoicesComponent : Component
             : VStack(10,
                 ForEach(characters, c =>
                 {
-                    var resolved = CharacterVoiceResolver.Resolve(c.Name, profiles, fallbackVoice);
+                    var resolved = voiceResolver.Resolve(c.Name);
                     var resolvedSummary = string.IsNullOrWhiteSpace(resolved.ReferenceWavPath)
                         ? $"Effective voice: {resolved.Voice}"
                         : $"Effective voice: {resolved.Voice} | Ref: {Path.GetFileName(resolved.ReferenceWavPath)}";

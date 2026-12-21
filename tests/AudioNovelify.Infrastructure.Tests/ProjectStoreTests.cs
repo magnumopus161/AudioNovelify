@@ -618,6 +618,248 @@ public sealed class ProjectStoreTests
         }
     }
 
+    [Fact]
+    public async Task ReplaceScript_preserves_status_and_ids_for_unchanged_rows()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Novel", "");
+
+            var first = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Hello!", "happy", 0.5, "Bright.", "pending"),
+                new ScriptChunk(1, "MARCUS", "Greetings.", "neutral", 0.4, "Low.", "pending"),
+            });
+            Assert.Equal(2, first.Count);
+
+            // Simulate rendering progress on the stored rows via a fresh context.
+            var row0 = first[0];
+            var row1 = first[1];
+            await using (var db = factory.CreateDbContext())
+            {
+                var r0 = await db.ScriptRows.FirstAsync(r => r.Id == row0.Id);
+                r0.Emotion = "joy";
+                r0.Intensity = 0.9;
+                r0.Instruct = "Radiant.";
+                var r1 = await db.ScriptRows.FirstAsync(r => r.Id == row1.Id);
+                r1.Status = "done";
+                await db.SaveChangesAsync();
+            }
+
+            // Regenerate the SAME script text: statuses and Ids must survive.
+            var second = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Hello!", "happy", 0.5, "Bright.", "pending"),
+                new ScriptChunk(1, "MARCUS", "Greetings.", "neutral", 0.4, "Low.", "pending"),
+            });
+
+            Assert.Equal(2, second.Count);
+            var s0 = second.Single(r => r.Text == "Hello!");
+            var s1 = second.Single(r => r.Text == "Greetings.");
+            Assert.Equal(row0.Id, s0.Id);
+            Assert.Equal(row1.Id, s1.Id);
+            Assert.Equal("done", s1.Status);
+
+            // ApplyReviewedScriptAsync still matches rows by Id after regeneration.
+            await store.ApplyReviewedScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(row1.Id, "MARCUS", "Greetings.", "tense", 0.7, "Firm.", "done"),
+            });
+            var rows = await store.GetScriptRowsAsync(project.Id);
+            var m = rows.Single(r => r.Id == row1.Id);
+            Assert.Equal("tense", m.Emotion);
+            Assert.Equal("done", m.Status);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ReplaceScript_deletes_removed_rows_and_inserts_only_new()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Novel", "");
+
+            var first = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Keep me.", "neutral", 0.5, "Calm.", "pending"),
+                new ScriptChunk(1, "MARCUS", "Drop me.", "neutral", 0.5, "Calm.", "pending"),
+            });
+            var keepId = first[0].Id;
+
+            var second = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Keep me.", "neutral", 0.5, "Calm.", "pending"),
+                new ScriptChunk(1, "SOFIA", "New speaker.", "neutral", 0.5, "Calm.", "pending"),
+            });
+
+            Assert.Equal(2, second.Count);
+            Assert.Contains(second, r => r.Id == keepId);
+            Assert.DoesNotContain(second, r => r.Text == "Drop me.");
+            Assert.Single(await store.GetCharactersAsync(project.Id), c => c.Name == "SOFIA");
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task Character_rename_updates_alias_references_to_old_name()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Novel", "");
+
+            await store.UpsertCharacterAsync(project.Id, "ELENA", "Bella", "", "", "", "");
+            await store.UpsertCharacterAsync(project.Id, "YOUNG ELENA", "Chloe", "ELENA", "", "", "");
+
+            // SaveCharactersAsync is the edit path that carries an explicit Id: saving the
+            // existing ELENA row under a new name renames it in place, and YOUNG ELENA's
+            // AliasOf must follow to the new name in the same save.
+            var elena = (await store.GetCharactersAsync(project.Id)).Single(c => c.Name == "ELENA");
+            await store.SaveCharactersAsync(project.Id, new[]
+            {
+                new CharacterRow { Id = elena.Id, ProjectId = project.Id, Name = "ELENA PRIME", Voice = "Bella" },
+                new CharacterRow
+                {
+                    ProjectId = project.Id,
+                    Name = "YOUNG ELENA",
+                    Voice = "Chloe",
+                    AliasOf = "ELENA",
+                },
+            });
+
+            var chars = await store.GetCharactersAsync(project.Id);
+            var young = chars.Single(c => c.Name == "YOUNG ELENA");
+            Assert.Equal("ELENA PRIME", young.AliasOf);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SaveCharacters_rename_updates_alias_references_to_old_name()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Novel", "");
+
+            var chars = new List<CharacterRow>
+            {
+                new() { ProjectId = project.Id, Name = "ELENA", Voice = "Bella" },
+                new() { ProjectId = project.Id, Name = "YOUNG ELENA", Voice = "Chloe", AliasOf = "ELENA" },
+            };
+            await store.SaveCharactersAsync(project.Id, chars);
+
+            var renamed = await store.GetCharactersAsync(project.Id);
+            var elena = renamed.Single(c => c.Name == "ELENA");
+            var young = renamed.Single(c => c.Name == "YOUNG ELENA");
+
+            await store.SaveCharactersAsync(project.Id, new[]
+            {
+                new CharacterRow { Id = elena.Id, ProjectId = project.Id, Name = "ELENA PRIME", Voice = "Bella" },
+                new CharacterRow { Id = young.Id, ProjectId = project.Id, Name = "YOUNG ELENA", Voice = "Chloe", AliasOf = "ELENA" },
+            });
+
+            var after = await store.GetCharactersAsync(project.Id);
+            Assert.Equal("ELENA PRIME", after.Single(c => c.Name == "YOUNG ELENA").AliasOf);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task EnsureSchema_skips_orphan_migration_when_multiple_projects_exist()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var store = new ProjectStore(factory);
+            var p1 = await store.CreateProjectAsync("Book One", "");
+            var p2 = await store.CreateProjectAsync("Book Two", "");
+
+            // Simulate a legacy orphan row (no project assignment).
+            await using (var db = factory.CreateDbContext())
+            {
+                db.ScriptRows.Add(new ScriptRow { ProjectId = null, Speaker = "GHOST", Text = "orphan", Status = "pending" });
+                await db.SaveChangesAsync();
+            }
+
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+
+            var orphans = await db_CountOrphansAsync(factory);
+            Assert.Equal(1, orphans);
+            Assert.Empty(await store.GetScriptRowsAsync(p1.Id));
+            Assert.Empty(await store.GetScriptRowsAsync(p2.Id));
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task EnsureSchema_does_not_force_delete_journal_mode_on_non_wal_databases()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            var dbPath = Path.Combine(dir, "novel.db");
+            await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+            {
+                await conn.OpenAsync();
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA journal_mode;";
+                var before = Convert.ToString(await cmd.ExecuteScalarAsync());
+                Assert.Equal("delete", before, ignoreCase: true);
+            }
+            SqliteConnection.ClearAllPools();
+
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            SqliteConnection.ClearAllPools();
+
+            await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+            {
+                await conn.OpenAsync();
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA journal_mode;";
+                var after = Convert.ToString(await cmd.ExecuteScalarAsync());
+                Assert.Equal("delete", after, ignoreCase: true);
+            }
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    private static async Task<int> db_CountOrphansAsync(SimpleDbContextFactory factory)
+    {
+        await using var db = factory.CreateDbContext();
+        return await db.ScriptRows.CountAsync(r => r.ProjectId == null);
+    }
+
     private static async Task<List<string>> GetTableColumnsAsync(string dbPath, string tableName)
     {
         var columns = new List<string>();

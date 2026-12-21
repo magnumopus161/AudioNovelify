@@ -42,6 +42,13 @@ public sealed class ScriptRow
     public string Status { get; set; } = "pending";
     public int? PauseAfterMs { get; set; }
 
+    /// <summary>
+    /// When the row was claimed for rendering (set when the status moves to <c>generating</c>).
+    /// Null for rows that never entered a render pass; used by stuck-row recovery so live
+    /// workers' rows are not reset out from under them.
+    /// </summary>
+    public DateTime? StartedAtUtc { get; set; }
+
     public ProjectRow? Project { get; set; }
 }
 

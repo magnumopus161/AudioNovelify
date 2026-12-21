@@ -54,11 +54,13 @@ public sealed class ResultComponent : Component
             return () => disposed = true;
         }, [project.Id]);
 
-        async Task RefreshAsync()
-        {
-            var pairs = await LoadOrderedWavsAsync(services, project.Id);
-            setRenderedCount(pairs.Count);
-        }
+        Task RefreshAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Refreshing...", async () =>
+            {
+                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                setRenderedCount(pairs.Count);
+                setStatus($"Refreshed: {pairs.Count} chunk(s) rendered.");
+            }, "Refresh failed");
 
         var safeName = StoragePaths.SanitizeFileName(project.Name, $"project_{project.Id}");
         var exportsDir = services.ProjectExportsDir(project.Id);

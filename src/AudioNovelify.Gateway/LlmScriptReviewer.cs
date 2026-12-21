@@ -34,22 +34,47 @@ public sealed class LlmScriptReviewer
         var content = await _client.CompleteAsync(_systemPrompt, payload, temperature: 0.3, ct);
         var json = LlmJsonHelper.ExtractJsonArray(content);
         var byId = chunks.ToDictionary(c => c.Id);
-        using var inner = JsonDocument.Parse(json);
-        foreach (var el in inner.RootElement.EnumerateArray())
+        JsonDocument inner;
+        try
         {
-            var id = el.GetProperty("id").GetInt32();
-            if (!byId.TryGetValue(id, out var orig))
-                continue;
-            var emotion = el.TryGetProperty("emotion", out var e) ? e.GetString() ?? orig.Emotion : orig.Emotion;
-            if (!Emotion.IsValid(emotion))
-                emotion = orig.Emotion;
-            byId[id] = orig with
+            inner = JsonDocument.Parse(json);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException(
+                $"Reviewer LLM response was not valid JSON ({ex.Message}). Raw snippet: {Snippet(json)}",
+                ex);
+        }
+
+        using (inner)
+        {
+            foreach (var el in inner.RootElement.EnumerateArray())
             {
-                Emotion = emotion,
-                Intensity = el.TryGetProperty("intensity", out var n) ? n.GetDouble() : orig.Intensity,
-                Instruct = el.TryGetProperty("instruct", out var s) ? s.GetString() ?? orig.Instruct : orig.Instruct,
-            };
+                if (!el.TryGetProperty("id", out var idEl) || !idEl.TryGetInt32(out var id))
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        $"Reviewer returned an element without a numeric id; skipping it. Raw snippet: {Snippet(json)}");
+                    continue;
+                }
+                if (!byId.TryGetValue(id, out var orig))
+                    continue;
+                var emotion = el.TryGetProperty("emotion", out var e) ? e.GetString() ?? orig.Emotion : orig.Emotion;
+                if (!Emotion.IsValid(emotion))
+                    emotion = orig.Emotion;
+                byId[id] = orig with
+                {
+                    Emotion = emotion,
+                    Intensity = el.TryGetProperty("intensity", out var n) && n.TryGetDouble(out var nd) ? nd : orig.Intensity,
+                    Instruct = el.TryGetProperty("instruct", out var s) ? s.GetString() ?? orig.Instruct : orig.Instruct,
+                };
+            }
         }
         return chunks.Select(c => byId[c.Id]).ToList();
+    }
+
+    private static string Snippet(string text, int max = 200)
+    {
+        var trimmed = (text ?? string.Empty).Trim();
+        return trimmed.Length <= max ? trimmed : trimmed[..max] + "...";
     }
 }

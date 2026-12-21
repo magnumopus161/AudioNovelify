@@ -49,7 +49,7 @@ public sealed class AppHost(
             await LogAsync($"Startup DB recovery warning: {ex.Message}");
         }
 
-        _loop = Task.Run(async () =>
+        var loop = Task.Run(async () =>
         {
             try
             {
@@ -65,6 +65,14 @@ public sealed class AppHost(
                 await LogAsync($"Render loop failed: {ex.Message}");
             }
         }, _cts.Token);
+
+        // Observe faults outside DisposeAsync so a loop failure is never an unobserved task
+        // if DisposeAsync is skipped or races past it.
+        _ = loop.ContinueWith(
+            t => System.Diagnostics.Trace.TraceError(
+                $"Render loop faulted: {t.Exception?.GetBaseException().Message}"),
+            TaskContinuationOptions.OnlyOnFaulted);
+        _loop = loop;
 
         await RefreshTtsStatusAsync(_cts.Token);
     }

@@ -39,19 +39,7 @@ public sealed class EditorComponent : Component
         {
             var disposed = false;
 
-            void OnProgress(int id, string rowStatus, int d, int t)
-            {
-                if (disposed || !rowIdsRef.Current.Contains(id))
-                    return;
-                setDone(d);
-                setTotal(t);
-                setPercent(ProgressAggregator.Percent(d, t));
-                setStatus($"Chunk {id}: {EditorViewModel.StatusText(rowStatus)}");
-            }
-
-            services.Progress.Changed += OnProgress;
-
-            _ = Task.Run(async () =>
+            async Task LoadInitialAsync()
             {
                 try
                 {
@@ -66,10 +54,36 @@ public sealed class EditorComponent : Component
                 catch (Exception ex)
                 {
                     if (!disposed)
-                        setStatus($"Failed to load editor rows: {ex.Message}");
+                        setStatus("Failed to load editor rows: " + ex.Message);
                 }
-            });
+            }
 
+            _ = LoadInitialAsync();
+
+            return () => disposed = true;
+        }, [project.Id]);
+
+        // Track RenderJob progress for THIS project only. UiProgress events carry the
+        // chunk id, which is unique per row, so an event whose id is not in the current
+        // project's known rows is from a stale/other RenderJob and is ignored.
+        // Counters/status update immediately; the full row reload is debounced (~250ms)
+        // by the completion effect below so a busy RenderJob cannot reload every row
+        // on every tick.
+        UseEffect(() =>
+        {
+            var disposed = false;
+
+            void OnProgress(int id, string rowStatus, int d, int t)
+            {
+                if (disposed || !rowIdsRef.Current.Contains(id))
+                    return;
+                setDone(d);
+                setTotal(t);
+                setPercent(ProgressAggregator.Percent(d, t));
+                setStatus("Chunk " + id + ": " + EditorViewModel.StatusText(rowStatus));
+            }
+
+            services.Progress.Changed += OnProgress;
             return () =>
             {
                 disposed = true;
@@ -77,33 +91,41 @@ public sealed class EditorComponent : Component
             };
         }, [project.Id]);
 
+        // Coalesced row refresh: fires only when the current job completes
+        // (done >= total > 0), debounced ~250ms so back-to-back completion
+        // events collapse into a single reload.
         UseEffect(() =>
         {
             var disposed = false;
-            if (total > 0)
-            {
-                _ = RefreshOnProgressAsync();
-            }
 
             async Task RefreshOnProgressAsync()
             {
+                if (total <= 0 || done < total)
+                    return;
                 try
                 {
+                    await Task.Delay(250);
+                    if (disposed)
+                        return;
                     var loadedRows = await services.Projects.GetScriptRowsAsync(project.Id);
                     if (disposed)
                         return;
                     rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
                     setRows(loadedRows.ToList());
-                    if (done >= total)
-                        projectCtx.RefreshProjects();
+                    projectCtx.RefreshProjects();
                 }
                 catch (Exception ex)
                 {
                     if (!disposed)
-                        setStatus($"Failed to refresh editor rows: {ex.Message}");
+                        setStatus("Failed to refresh editor rows: " + ex.Message);
                 }
             }
-            return () => disposed = true;
+
+            _ = RefreshOnProgressAsync();
+            return () =>
+            {
+                disposed = true;
+            };
         }, [done, total, project.Id]);
 
         async Task RenderPendingAsync()
@@ -195,12 +217,13 @@ public sealed class EditorComponent : Component
             Progress(percent)
         ));
 
+        var voiceResolver = new CharacterVoiceResolverInstance(charProfiles, fallback);
         Element queueBody = rows.Count == 0
             ? StudioUI.EmptyState("No script chunks queued", "Annotate a script in the Script workspace before rendering audio.")
             : StudioUI.VScroll(VStack(8,
                 ForEach(rows, r =>
                 {
-                    var resolved = CharacterVoiceResolver.Resolve(r.Speaker, charProfiles, fallback);
+                    var resolved = voiceResolver.Resolve(r.Speaker);
                     var voiceBadge = string.IsNullOrWhiteSpace(resolved.ReferenceWavPath)
                         ? $"Voice: {resolved.Voice}"
                         : $"Voice: {resolved.Voice} ({Path.GetFileName(resolved.ReferenceWavPath)})";

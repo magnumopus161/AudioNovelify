@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using Xunit;
@@ -56,6 +58,26 @@ public sealed class LlmGatewayTests
 
         Assert.Equal("[]", LlmJsonHelper.ExtractJsonArray(""));
         Assert.Equal("{}", LlmJsonHelper.ExtractJsonObject("   "));
+    }
+
+    [Fact]
+    public void LlmJsonHelper_extracts_balanced_json_when_prose_contains_brackets()
+    {
+        // Trailing commentary contains a stray ']' and the payload contains a
+        // bracket inside a string; first-to-last bracket slicing would corrupt it.
+        var payload = "[{\"speaker\":\"ELENA\",\"text\":\"see [1] and more\"}]";
+        var raw = "Sure! Output below.\n" + payload + "\nHope that helps (probably [let me know]).";
+        var extracted = LlmJsonHelper.ExtractJsonArray(raw);
+        Assert.Equal(payload, extracted);
+        using var doc = JsonDocument.Parse(extracted);
+        Assert.Equal(JsonValueKind.Array, doc.RootElement.ValueKind);
+
+        var objPayload = "{\"description\":\"a } b\",\"sample\":\"x\"}";
+        var objRaw = "Answer below.\n" + objPayload + "\ndone";
+        var obj = LlmJsonHelper.ExtractJsonObject(objRaw);
+        Assert.Equal(objPayload, obj);
+        using var objDoc = JsonDocument.Parse(obj);
+        Assert.Equal("a } b", objDoc.RootElement.GetProperty("description").GetString());
     }
 
     [Fact]
@@ -177,6 +199,111 @@ public sealed class LlmGatewayTests
         Assert.Contains("--format", capturedArgs!);
         Assert.Contains("openai/gpt-4o", capturedArgs!);
         Assert.Contains("USR", capturedStdin);
+    }
+
+    [Fact]
+    public async Task OpenCode_auth_check_ignores_unrecognized_output_lines()
+    {
+        CliProcessRunner runner = (_, _, _, _) =>
+            Task.FromResult(new CliProcessResult(
+                0,
+                "total 0\r\nsome random banner text\r\n----------------\r\n",
+                ""));
+
+        var settings = new LlmProviderSettings(LlmProviderKind.OpenCodeCli, "", "", "");
+        var gw = new LlmGateway(
+            new HttpClient(),
+            () => settings,
+            runner,
+            (_, _) => @"C:\fake\opencode.exe");
+
+        var status = await gw.CheckStatusAsync();
+        Assert.True(status.CliFound);
+        Assert.False(status.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task OpenCode_completion_throws_when_cli_exits_nonzero()
+    {
+        CliProcessRunner runner = (_, _, _, _) =>
+            Task.FromResult(new CliProcessResult(
+                1,
+                "{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"partial garbage\"}}",
+                "provider.auth: subscription ended"));
+
+        var settings = new LlmProviderSettings(LlmProviderKind.OpenCodeCli, "", "", "");
+        var gw = new LlmGateway(
+            new HttpClient(),
+            () => settings,
+            runner,
+            (_, _) => @"C:\fake\opencode.exe");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => gw.CompleteAsync("SYS", "USR"));
+        Assert.Contains("OpenCode CLI failed", ex.Message);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Large_stdin_is_consumed_without_pipe_deadlock()
+    {
+        // ~1 MB exceeds any default pipe buffer; the old write-before-read ordering
+        // deadlocked here. The child must consume stdin while echoing it on stdout.
+        var prompt = new string('x', 1024 * 1024);
+        var psi = new ProcessStartInfo
+        {
+            FileName = "python",
+            Arguments = "-c \"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stdout.flush()\"",
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        using var proc = Process.Start(psi)!;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+            var stdinTask = Task.Run(async () =>
+            {
+                try
+                {
+                    await proc.StandardInput.WriteAsync(prompt.AsMemory(), CancellationToken.None);
+                }
+                catch (IOException)
+                {
+                    // `cmd /c type` may close its stdout right after echoing 1 MB;
+                    // the child has already exited cleanly by then.
+                }
+                finally
+                {
+                    proc.StandardInput.Close();
+                }
+            }, CancellationToken.None);
+
+            await stdinTask;
+            await proc.WaitForExitAsync(cts.Token);
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+
+            Assert.Equal(0, proc.ExitCode);
+            Assert.Equal(prompt.Length, stdout.Length);
+            Assert.Equal(prompt, stdout);
+            Assert.True(stderr.Length == 0);
+        }
+        finally
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // best effort cleanup
+            }
+            proc.Dispose();
+        }
     }
 
     [Fact]

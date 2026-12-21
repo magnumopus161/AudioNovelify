@@ -35,4 +35,14 @@ public sealed class PersonaTests
         Assert.Equal("A gruff older soldier", p.Description);
         Assert.Equal("Hold the line!", p.SampleText);
     }
+
+    [Fact]
+    public async Task GenerateAsync_malformed_json_throws_with_raw_snippet()
+    {
+        var llmJson = "{\"description\":\"gruff\", oops";
+        var svc = new PersonaService(new HttpClient(new StubHandler(llmJson)), "http://localhost:1234", "local", "qwen");
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => svc.GenerateAsync("MARCUS", new[] { "Hold!" }));
+        Assert.Contains("not valid JSON", ex.Message);
+        Assert.Contains("gruff", ex.Message);
+    }
 }

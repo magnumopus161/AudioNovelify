@@ -19,11 +19,28 @@ public sealed class PersonaService(ILlmCompletionClient client)
             temperature: 0.7,
             ct);
         var json = LlmJsonHelper.ExtractJsonObject(content);
-        using var inner = JsonDocument.Parse(json);
-        var r = inner.RootElement;
-        return new Persona(
-            speaker,
-            r.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "",
-            r.TryGetProperty("sample", out var s) ? s.GetString() ?? samples.FirstOrDefault() ?? "" : samples.FirstOrDefault() ?? "");
+        JsonDocument inner;
+        try
+        {
+            inner = JsonDocument.Parse(json);
+        }
+        catch (JsonException ex)
+        {
+            var snippet = (json ?? string.Empty).Trim();
+            if (snippet.Length > 200)
+                snippet = snippet[..200] + "...";
+            throw new InvalidOperationException(
+                $"Persona LLM response was not valid JSON ({ex.Message}). Raw snippet: {snippet}",
+                ex);
+        }
+
+        using (inner)
+        {
+            var r = inner.RootElement;
+            return new Persona(
+                speaker,
+                r.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "",
+                r.TryGetProperty("sample", out var s) ? s.GetString() ?? samples.FirstOrDefault() ?? "" : samples.FirstOrDefault() ?? "");
+        }
     }
 }

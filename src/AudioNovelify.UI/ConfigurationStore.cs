@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace AudioNovelify.UI;
@@ -35,7 +36,43 @@ public sealed class ConfigurationStore
     public string AnnotatePromptPath { get; set; } = "";
     public string ReviewPromptPath { get; set; } = "";
     public string SidecarScriptPath { get; set; } = "";
+    public string SidecarUrl { get; set; } = "http://127.0.0.1:4200";
     public int? ActiveProjectId { get; set; }
+
+    internal static string ProtectSecret(string plaintext)
+    {
+        var bytes = ProtectedData.Protect(
+            System.Text.Encoding.UTF8.GetBytes(plaintext),
+            optionalEntropy: null,
+            scope: DataProtectionScope.CurrentUser);
+        return $"dpapi:{Convert.ToBase64String(bytes)}";
+    }
+
+    internal static string UnprotectSecret(string stored)
+    {
+        if (!stored.StartsWith("dpapi:", StringComparison.Ordinal))
+            throw new InvalidOperationException("Not a DPAPI-protected secret.");
+        var bytes = ProtectedData.Unprotect(
+            Convert.FromBase64String(stored["dpapi:".Length..]),
+            optionalEntropy: null,
+            scope: DataProtectionScope.CurrentUser);
+        return System.Text.Encoding.UTF8.GetString(bytes);
+    }
+
+    /// <summary>
+    /// Unwraps a stored secret value. DPAPI-protected values are decrypted;
+    /// legacy plaintext values are returned as-is. Because every SaveAsync
+    /// protects non-empty secrets, a legacy value is re-saved protected on
+    /// the next save.
+    /// </summary>
+    internal static string ReadSecret(string? stored)
+    {
+        if (string.IsNullOrEmpty(stored))
+            return stored ?? "";
+        if (stored.StartsWith("dpapi:", StringComparison.Ordinal))
+            return UnprotectSecret(stored);
+        return stored;
+    }
 
     public void Load()
     {
@@ -54,7 +91,7 @@ public sealed class ConfigurationStore
             if (!string.IsNullOrEmpty(snapshot.LlmBaseUrl))
                 LlmBaseUrl = snapshot.LlmBaseUrl;
             if (snapshot.LlmApiKey is not null)
-                LlmApiKey = snapshot.LlmApiKey;
+                LlmApiKey = ReadSecret(snapshot.LlmApiKey);
             if (snapshot.LlmModel is not null)
                 LlmModel = snapshot.LlmModel;
             LlmCliPath = snapshot.LlmCliPath ?? "";
@@ -63,7 +100,7 @@ public sealed class ConfigurationStore
             if (!string.IsNullOrEmpty(snapshot.TtsBaseUrl))
                 TtsBaseUrl = snapshot.TtsBaseUrl;
             if (snapshot.TtsApiKey is not null)
-                TtsApiKey = snapshot.TtsApiKey;
+                TtsApiKey = ReadSecret(snapshot.TtsApiKey);
             if (!string.IsNullOrEmpty(snapshot.TtsModel))
                 TtsModel = snapshot.TtsModel;
             if (!string.IsNullOrEmpty(snapshot.Voice))
@@ -73,12 +110,32 @@ public sealed class ConfigurationStore
             AnnotatePromptPath = snapshot.AnnotatePromptPath ?? "";
             ReviewPromptPath = snapshot.ReviewPromptPath ?? "";
             SidecarScriptPath = snapshot.SidecarScriptPath ?? "";
+            if (!string.IsNullOrWhiteSpace(snapshot.SidecarUrl))
+                SidecarUrl = snapshot.SidecarUrl!;
             ActiveProjectId = snapshot.ActiveProjectId;
         }
         catch (Exception ex)
         {
-            // Ignore unreadable or corrupt config files and fall back to defaults.
-            System.Diagnostics.Trace.TraceWarning($"Failed to load configuration from '{_path}': {ex.Message}");
+            // Keep defaults but do not let the next Save silently destroy the file:
+            // back it up first so the corrupt content stays recoverable.
+            System.Diagnostics.Trace.TraceWarning(
+                $"Failed to load configuration from '{_path}': {ex.Message}");
+            BackupCorruptFile();
+        }
+    }
+
+    private void BackupCorruptFile()
+    {
+        try
+        {
+            var bakPath = _path + ".bak";
+            File.Copy(_path, bakPath, overwrite: true);
+            System.Diagnostics.Trace.TraceWarning($"Backed up unreadable config to '{bakPath}'.");
+        }
+        catch (Exception backupEx)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Failed to back up config '{_path}': {backupEx.Message}");
         }
     }
 
@@ -87,7 +144,29 @@ public sealed class ConfigurationStore
         var dir = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
-        var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+
+        var snapshot = new ConfigurationSnapshot
+        {
+            LlmProvider = LlmProvider,
+            LlmBaseUrl = LlmBaseUrl,
+            LlmApiKey = string.IsNullOrEmpty(LlmApiKey) ? LlmApiKey : ProtectSecret(LlmApiKey),
+            LlmModel = LlmModel,
+            LlmCliPath = LlmCliPath,
+            TtsProvider = TtsProvider,
+            TtsBaseUrl = TtsBaseUrl,
+            TtsApiKey = string.IsNullOrEmpty(TtsApiKey) ? TtsApiKey : ProtectSecret(TtsApiKey),
+            TtsModel = TtsModel,
+            Voice = Voice,
+            Aliases = Aliases,
+            VoiceAssignments = VoiceAssignments,
+            AnnotatePromptPath = AnnotatePromptPath,
+            ReviewPromptPath = ReviewPromptPath,
+            SidecarScriptPath = SidecarScriptPath,
+            SidecarUrl = SidecarUrl,
+            ActiveProjectId = ActiveProjectId,
+        };
+
+        var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
         return File.WriteAllTextAsync(_path, json);
     }
 
@@ -108,6 +187,7 @@ public sealed class ConfigurationStore
         public string? AnnotatePromptPath { get; set; }
         public string? ReviewPromptPath { get; set; }
         public string? SidecarScriptPath { get; set; }
+        public string? SidecarUrl { get; set; }
         public int? ActiveProjectId { get; set; }
     }
 }

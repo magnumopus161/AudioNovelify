@@ -116,4 +116,120 @@ public sealed class BatchRendererTests
                 Directory.Delete(tempDir, true);
         }
     }
+
+    private sealed class ThrowingProgress : IRenderProgress
+    {
+        public void Report(int chunkId, string status, int done, int total) =>
+            throw new InvalidOperationException("boom");
+    }
+
+    [Fact]
+    public async Task RenderPendingAsync_throwing_progress_report_does_not_deadlock()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "audionovelify-batch-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "novel.db");
+        var wavDir = Path.Combine(tempDir, "wav");
+
+        try
+        {
+            var options = new DbContextOptionsBuilder<NovelDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .Options;
+            var factory = new SimpleDbContextFactory(options);
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Chapter 1", "");
+            var inserted = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Line one.", "neutral", 0.5, "", "pending"),
+                new ScriptChunk(1, "MARCUS", "Line two.", "neutral", 0.5, "", "pending"),
+                new ScriptChunk(2, "ELENA", "Line three.", "neutral", 0.5, "", "pending"),
+            });
+
+            var handler = new RecordingTtsHandler();
+            var tts = new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200");
+            var renderer = new BatchRenderer(tts, factory, wavDir);
+            var job = new RenderJob(
+                inserted.Select(r => r.Id).ToList(),
+                new TtsOptions("local", "auto", "English", "DefaultRyan", null),
+                ProjectId: project.Id,
+                WavDir: wavDir);
+
+            // maxWorkers 1 so a leaked semaphore would block subsequent chunks forever.
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await renderer.RenderPendingAsync(job, new ThrowingProgress(), maxWorkers: 1, ct: cts.Token);
+
+            Assert.Equal(3, handler.Requests.Count);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task RenderPendingAsync_skips_done_chunks_unless_forced()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "audionovelify-batch-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "novel.db");
+        var wavDir = Path.Combine(tempDir, "wav");
+
+        try
+        {
+            var options = new DbContextOptionsBuilder<NovelDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .Options;
+            var factory = new SimpleDbContextFactory(options);
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Chapter 1", "");
+            var inserted = await store.ReplaceScriptAsync(project.Id, new[]
+            {
+                new ScriptChunk(0, "ELENA", "Line one.", "neutral", 0.5, "", "pending"),
+                new ScriptChunk(1, "MARCUS", "Line two.", "neutral", 0.5, "", "pending"),
+                new ScriptChunk(2, "ELENA", "Line three.", "neutral", 0.5, "", "pending"),
+            });
+
+            // Mark one chunk as already rendered before the run.
+            using (var db = new NovelDbContext(new DbContextOptionsBuilder<NovelDbContext>()
+                       .UseSqlite($"Data Source={dbPath}")
+                       .Options))
+            {
+                var row = await db.ScriptRows.FirstAsync(r => r.Id == inserted[0].Id);
+                row.Status = "done";
+                await db.SaveChangesAsync();
+            }
+
+            var handler = new RecordingTtsHandler();
+            var tts = new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200");
+            var renderer = new BatchRenderer(tts, factory, wavDir);
+            var progress = new ProgressSpy();
+            var job = new RenderJob(
+                inserted.Select(r => r.Id).ToList(),
+                new TtsOptions("local", "auto", "English", "DefaultRyan", null),
+                ProjectId: project.Id,
+                WavDir: wavDir);
+
+            await renderer.RenderPendingAsync(job, progress, maxWorkers: 4);
+            Assert.Equal(2, handler.Requests.Count);
+
+            // Forced re-render ignores the done status and re-renders all three.
+            var forced = new RecordingTtsHandler();
+            var renderer2 = new BatchRenderer(new TtsGateway(new HttpClient(forced), "http://127.0.0.1:4200"), factory, wavDir);
+            await renderer2.RenderPendingAsync(job, new ProgressSpy(), maxWorkers: 4, force: true);
+            Assert.Equal(3, forced.Requests.Count);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, true);
+        }
+    }
 }

@@ -134,6 +134,14 @@ public static class SqliteStorageHelper
     /// <summary>
     /// Executes a database write operation against a fresh <see cref="NovelDbContext"/> with retries on transient SQLite lock or read-only errors.
     /// </summary>
+    /// <remarks>
+    /// Retries re-run the entire <paramref name="operation"/> lambda, so the lambda must be
+    /// idempotent (or safe to re-run): build and mutate entities inside the lambda and let
+    /// <c>SaveChangesAsync</c> define the commit point. Any work that must run exactly once
+    /// (external calls, non-idempotent side effects) belongs AFTER this call returns, outside
+    /// the retried lambda. Connection pools are cleared only on retry backoff, before the next
+    /// attempt; the success path leaves pools alone.
+    /// </remarks>
     public static async Task<T> ExecuteWriteAsync<T>(
         IDbContextFactory<NovelDbContext> dbFactory,
         Func<NovelDbContext, Task<T>> operation,
@@ -151,7 +159,10 @@ public static class SqliteStorageHelper
                 if (isFileBacked)
                     EnsureFileWritable(dataSource);
 
-                return await operation(db);
+                // The operation lambda IS retried on transient SQLite errors; keep it
+                // idempotent and commit-scoped (see remarks above).
+                var result = await operation(db);
+                return result;
             }
             catch (Exception ex) when (TryGetTransientSqliteError(ex, out var sqliteEx))
             {

@@ -604,8 +604,9 @@ public sealed class LlmGateway : ILlmCompletionClient
 
         var combinedPrompt = CombinePrompts(systemPrompt, userPrompt);
         var result = await RunHeadlessAsync(exe, args, combinedPrompt, null, ct);
-        var text = LlmJsonHelper.ParseOpenCodeJsonlOutput(result.StdOut, result.StdErr);
 
+        // Check the exit code BEFORE parsing stdout, like the Codex and Antigravity paths,
+        // so a CLI failure is not masked by partial or unparseable output.
         if (result.ExitCode != 0)
         {
             var detail = ExtractCliErrorDetail(result.StdErr, result.StdOut);
@@ -613,7 +614,7 @@ public sealed class LlmGateway : ILlmCompletionClient
                 $"OpenCode CLI failed (exit {result.ExitCode}): {detail}");
         }
 
-        return text;
+        return LlmJsonHelper.ParseOpenCodeJsonlOutput(result.StdOut, result.StdErr);
     }
 
     private async Task<string> CompleteAntigravityAsync(
@@ -903,7 +904,12 @@ public sealed class LlmGateway : ILlmCompletionClient
                 continue;
             }
 
-            if (lower.Contains("stored") || !string.Equals(lower, "none", StringComparison.Ordinal))
+            // Only count an explicit positive credential signal. Treating every
+            // unrecognized line as a stored credential falsely reported "Signed in".
+            if (lower.Contains("stored")
+                || lower.Contains("logged in")
+                || lower.Contains("authenticated")
+                || lower.Contains("account"))
                 count++;
         }
 
@@ -1288,13 +1294,35 @@ public sealed class LlmGateway : ILlmCompletionClient
 
         try
         {
-            if (!string.IsNullOrEmpty(standardInput))
-                await process.StandardInput.WriteAsync(standardInput.AsMemory(), ct);
-            process.StandardInput.Close();
-
+            // Start draining stdout/stderr BEFORE writing stdin: a large prompt can fill
+            // the OS stdin pipe buffer while the child is still writing output it never
+            // gets to read, deadlocking both directions.
             var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
             var stderrTask = process.StandardError.ReadToEndAsync(ct);
 
+            var stdinTask = Task.CompletedTask;
+            if (!string.IsNullOrEmpty(standardInput))
+            {
+                stdinTask = Task.Run(
+                    async () =>
+                    {
+                        try
+                        {
+                            await process.StandardInput.WriteAsync(standardInput.AsMemory(), ct);
+                        }
+                        finally
+                        {
+                            process.StandardInput.Close();
+                        }
+                    },
+                    CancellationToken.None);
+            }
+            else
+            {
+                process.StandardInput.Close();
+            }
+
+            await stdinTask;
             await process.WaitForExitAsync(ct);
             var stdout = await stdoutTask;
             var stderr = await stderrTask;

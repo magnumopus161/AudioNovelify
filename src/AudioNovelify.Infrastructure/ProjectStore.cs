@@ -148,6 +148,12 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
             .ToListAsync(ct);
     }
 
+    /// <summary>
+    /// Replaces a project's script rows with the given chunks using a diff-and-update strategy:
+    /// unchanged rows keep their Id and render Status (so <see cref="ApplyReviewedScriptAsync"/>
+    /// Id matching and completed renders survive regeneration), changed fields are updated in
+    /// place, removed rows are deleted, and only genuinely new chunks are inserted.
+    /// </summary>
     public Task<IReadOnlyList<ScriptRow>> ReplaceScriptAsync(
         int projectId,
         IReadOnlyList<ScriptChunk> chunks,
@@ -159,8 +165,78 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 ?? throw new InvalidOperationException($"Project {projectId} not found.");
 
             var oldRows = await db.ScriptRows.Where(r => r.ProjectId == projectId).ToListAsync(ct);
-            if (oldRows.Count > 0)
-                db.ScriptRows.RemoveRange(oldRows);
+
+            // Pass 1: match new chunks to existing rows. ScriptChunk.Id carries the ScriptRow.Id
+            // when chunks came from the database (review flow); otherwise rows are matched by
+            // position among rows with identical content, preserving Status for unchanged rows.
+            var claimed = new HashSet<int>();
+            var matchedRow = new ScriptRow?[chunks.Count];
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                var c = chunks[i];
+                var byId = c.Id > 0 ? oldRows.FirstOrDefault(r => r.Id == c.Id && !claimed.Contains(r.Id)) : null;
+                if (byId is not null)
+                {
+                    claimed.Add(byId.Id);
+                    matchedRow[i] = byId;
+                    continue;
+                }
+
+                // Positional match among unclaimed rows with identical speaker/text: stable when
+                // the caller regenerated the same list (LLM output unchanged, re-annotated).
+                var byContent = oldRows.FirstOrDefault(r =>
+                    !claimed.Contains(r.Id)
+                    && string.Equals(r.Speaker, c.Speaker, StringComparison.OrdinalIgnoreCase)
+                    && r.Text == c.Text);
+                if (byContent is not null)
+                {
+                    claimed.Add(byContent.Id);
+                    matchedRow[i] = byContent;
+                }
+            }
+
+            // Pass 2: update matched rows in place, preserving Id and Status.
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                if (matchedRow[i] is not { } row)
+                    continue;
+                var c = chunks[i];
+                var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
+                row.Speaker = speaker;
+                row.Text = c.Text;
+                row.Emotion = c.Emotion;
+                row.Intensity = c.Intensity;
+                row.Instruct = c.Instruct;
+                row.PauseAfterMs = c.PauseAfterMs;
+                // Status deliberately untouched: re-saving a script must not reset
+                // rendered/failed rows back to pending.
+            }
+
+            // Pass 3: delete rows that no longer appear in the new script.
+            var removed = oldRows.Where(r => !claimed.Contains(r.Id)).ToList();
+            if (removed.Count > 0)
+                db.ScriptRows.RemoveRange(removed);
+
+            // Pass 4: insert only genuinely new chunks.
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                if (matchedRow[i] is not null)
+                    continue;
+                var c = chunks[i];
+                var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
+                var added = new ScriptRow
+                {
+                    ProjectId = projectId,
+                    Speaker = speaker,
+                    Text = c.Text,
+                    Emotion = c.Emotion,
+                    Intensity = c.Intensity,
+                    Instruct = c.Instruct,
+                    Status = "pending",
+                    PauseAfterMs = c.PauseAfterMs,
+                };
+                db.ScriptRows.Add(added);
+            }
 
             var existingChars = await db.Characters
                 .Where(c => c.ProjectId == projectId)
@@ -171,18 +247,6 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
             foreach (var c in chunks)
             {
                 var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
-                db.ScriptRows.Add(new ScriptRow
-                {
-                    ProjectId = projectId,
-                    Speaker = speaker,
-                    Text = c.Text,
-                    Emotion = c.Emotion,
-                    Intensity = c.Intensity,
-                    Instruct = c.Instruct,
-                    Status = "pending",
-                    PauseAfterMs = c.PauseAfterMs,
-                });
-
                 if (seenSpeakers.Add(speaker))
                 {
                     db.Characters.Add(new CharacterRow
@@ -287,6 +351,10 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
             var existingList = await db.Characters.Where(c => c.ProjectId == projectId).ToListAsync(ct);
             var match = existingList.FirstOrDefault(c => string.Equals(c.Name, trimmedName, StringComparison.OrdinalIgnoreCase));
 
+            // Capture the pre-save name set so a rename (in place OR via a new-name insert)
+            // can repoint dependents that referenced the old name.
+            var namesBefore = existingList.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             if (match is null)
             {
                 match = new CharacterRow
@@ -313,10 +381,52 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 match.Notes = (notes ?? "").Trim();
             }
 
+            // Repoint aliases that referenced any name that no longer exists after this
+            // save (covers both in-place renames and delete-then-reinsert renames), so a
+            // rename never leaves dangling AliasOf values. Same transaction as the rename.
+            await RepointDanglingAliasesAsync(db, projectId, namesBefore, ct);
+
             project.UpdatedAtUtc = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
             return match;
         }, ct);
+    }
+
+    /// <summary>
+    /// Updates AliasOf references that point at names which no longer exist among the
+    /// project's characters (using <paramref name="namesBefore"/> as the pre-save snapshot)
+    /// to the name of the character that now carries that role. When the old name is simply
+    /// gone with no successor, the reference is cleared. Callers must not have saved yet.
+    /// </summary>
+    private static async Task RepointDanglingAliasesAsync(
+        NovelDbContext db,
+        int projectId,
+        HashSet<string> namesBefore,
+        CancellationToken ct)
+    {
+        var current = await db.Characters.Where(c => c.ProjectId == projectId).ToListAsync(ct);
+        var namesAfter = current.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (namesBefore.SetEquals(namesAfter))
+            return;
+
+        var removed = namesBefore.Where(n => !namesAfter.Contains(n)).ToList();
+        if (removed.Count == 0)
+            return;
+
+        var added = namesAfter.Where(n => !namesBefore.Contains(n)).ToList();
+
+        // Map each removed name to its successor: when the counts match there was exactly
+        // one rename and every removed name maps to the single added name. Otherwise the
+        // mapping is ambiguous and dangling references are cleared rather than guessed.
+        var ambiguous = removed.Count != added.Count;
+        foreach (var row in current)
+        {
+            var alias = (row.AliasOf ?? "").Trim();
+            if (alias.Length == 0 || !removed.Contains(alias))
+                continue;
+
+            row.AliasOf = ambiguous ? "" : added[0];
+        }
     }
 
     public Task SaveCharactersAsync(
@@ -329,6 +439,7 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 ?? throw new InvalidOperationException($"Project {projectId} not found.");
 
             var existingList = await db.Characters.Where(c => c.ProjectId == projectId).ToListAsync(ct);
+            var namesBefore = existingList.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var input in characters)
             {
@@ -366,6 +477,10 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                     match.Notes = (input.Notes ?? "").Trim();
                 }
             }
+
+            // Repoint aliases that referenced any name removed or renamed by this save,
+            // so renames never leave dangling AliasOf values (same transaction).
+            await RepointDanglingAliasesAsync(db, projectId, namesBefore, ct);
 
             project.UpdatedAtUtc = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);

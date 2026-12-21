@@ -36,4 +36,34 @@ public sealed class AnnotatorTests
         Assert.Equal("ELENA", chunks[0].Speaker);
         Assert.Equal("neutral", chunks[0].Emotion);
     }
+
+    [Fact]
+    public async Task AnnotateAsync_malformed_json_throws_with_raw_snippet()
+    {
+        var llmJson = "[{\"speaker\":\"ELENA\",\"text\":\"Ah!\"}, {broken";
+        var http = new HttpClient(new StubHandler(llmJson));
+        var anno = new LlmScriptAnnotator(http, "http://localhost:1234", "local", "qwen", "SYS", "USR");
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => anno.AnnotateAsync("Ah!"));
+        Assert.Contains("not valid JSON", ex.Message);
+        Assert.Contains("ELENA", ex.Message);
+    }
+
+    [Fact]
+    public async Task AnnotateAsync_missing_properties_fall_back_instead_of_throwing()
+    {
+        var llmJson = """
+            [{"speaker":"ELENA","text":"Line one.","emotion":"neutral"},
+             {"text":"Line two."},
+             {"speaker":"ELENA"}]
+            """;
+        var http = new HttpClient(new StubHandler(llmJson));
+        var anno = new LlmScriptAnnotator(http, "http://localhost:1234", "local", "qwen", "SYS", "USR");
+        var chunks = await anno.AnnotateAsync("Ah!");
+
+        // The element with no text is skipped; the one with no speaker gets NARRATOR.
+        Assert.Equal(2, chunks.Count);
+        Assert.Equal("ELENA", chunks[0].Speaker);
+        Assert.Equal("NARRATOR", chunks[1].Speaker);
+        Assert.Equal("Line two.", chunks[1].Text);
+    }
 }

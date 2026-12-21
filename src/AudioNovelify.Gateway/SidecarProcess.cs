@@ -13,6 +13,22 @@ public sealed class SidecarProcess(string exe, string args, string healthUrl) : 
 
     public void Start()
     {
+        // Dispose any previously started process first; otherwise a double-Start
+        // orphans the old one with no handle to ever stop it.
+        if (_proc is not null)
+        {
+            try
+            {
+                if (!_proc.HasExited)
+                    _proc.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"Failed to stop previous sidecar process: {ex.Message}");
+            }
+            _proc.Dispose();
+        }
+
         _proc = Process.Start(new ProcessStartInfo(exe, args)
         {
             UseShellExecute = false,

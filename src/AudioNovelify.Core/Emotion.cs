@@ -9,5 +9,17 @@ public static class Emotion
     };
 
     public static bool IsValid(string? value) =>
-        !string.IsNullOrEmpty(value) && All.Contains(value);
+        !string.IsNullOrWhiteSpace(value)
+        && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Returns the lowercase canonical form of a valid emotion,
+    /// or null when the value is not part of the taxonomy.
+    /// </summary>
+    public static string? Normalize(string? value)
+    {
+        if (!IsValid(value))
+            return null;
+        return value!.Trim().ToLowerInvariant();
+    }
 }

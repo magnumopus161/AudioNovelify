@@ -57,4 +57,24 @@ public sealed class CharacterVoiceResolverTests
         Assert.Equal("ProjectDefault", unknownResolved.Voice);
         Assert.Equal("", unknownResolved.ReferenceWavPath);
     }
+
+    [Fact]
+    public void Instance_resolver_matches_static_result() {
+        var chars = new[]
+        {
+            new CharacterVoiceProfile("YOUNG ELENA", "TempVoice", "ELENA", ""),
+            new CharacterVoiceProfile("ELENA", "Serene", "", @"C:\voices\elena.wav"),
+        };
+
+        var instance = new CharacterVoiceResolverInstance(chars, "Fallback");
+        var viaInstance = instance.Resolve(" young elena ");
+        var viaStatic = CharacterVoiceResolver.Resolve("young ELENA", chars, "Fallback");
+
+        Assert.Equal(viaStatic, viaInstance);
+        Assert.Equal("ELENA", viaInstance.EffectiveSpeaker);
+        Assert.Equal("Serene", viaInstance.Voice);
+
+        // Second and later calls reuse the built lookup with no profile re-scan.
+        Assert.Equal(viaInstance.Voice, instance.Resolve("ELENA").Voice);
+    }
 }

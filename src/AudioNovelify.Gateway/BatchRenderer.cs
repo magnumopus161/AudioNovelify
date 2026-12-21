@@ -11,6 +11,15 @@ public sealed class BatchRenderer
     private readonly NovelDbContext? _sharedDb;
     private readonly SemaphoreSlim _sharedDbLock = new(1, 1);
     private readonly string _defaultWavDir;
+    private Func<IRenderProgress, int, string, int, int, Task>? _reportOverride;
+
+    /// <summary>
+    /// Test seam replacing the progress-report call; the renderer awaits its returned task.
+    /// </summary>
+    internal void SetReportOverride(Func<IRenderProgress, int, string, int, int, Task> report)
+    {
+        _reportOverride = report;
+    }
 
     public BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbContext> dbFactory, string defaultWavDir)
     {
@@ -53,7 +62,8 @@ public sealed class BatchRenderer
         RenderJob job,
         IRenderProgress progress,
         int maxWorkers = 4,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool force = false)
     {
         if (job.ChunkIds.Count == 0)
             return;
@@ -62,12 +72,20 @@ public sealed class BatchRenderer
         Directory.CreateDirectory(targetWavDir);
 
         var (rows, profiles) = await LoadJobDataAsync(job, ct);
+        if (!force)
+        {
+            // Chunks already rendered 'done' keep their wav on disk; re-rendering them
+            // on restart would burn TTS spend for no new output.
+            rows = rows.Where(r => r.Status != "done").ToList();
+        }
         if (rows.Count == 0)
             return;
 
         var ordered = rows.OrderBy(r => r.Text.Length).ToList();
         var lens = ordered.Select(r => r.Text.Length).ToArray();
+        var voiceResolver = new CharacterVoiceResolverInstance(profiles, job.Options.Voice);
         var done = 0;
+        var total = ordered.Count;
         using var gate = new SemaphoreSlim(Math.Max(1, maxWorkers));
         var tasks = new List<Task>(ordered.Count);
 
@@ -83,7 +101,7 @@ public sealed class BatchRenderer
                     try
                     {
                         await UpdateStatusAsync(item.Id, "generating", ct);
-                        var resolved = CharacterVoiceResolver.Resolve(item.Speaker, profiles, job.Options.Voice);
+                        var resolved = voiceResolver.Resolve(item.Speaker);
                         var chunkOptions = job.Options with
                         {
                             Voice = resolved.Voice,
@@ -123,8 +141,23 @@ public sealed class BatchRenderer
                             System.Diagnostics.Trace.TraceWarning($"Failed to persist status '{finalStatus}' for chunk {item.Id}: {ex.Message}");
                         }
                         var currentDone = Interlocked.Increment(ref done);
-                        progress.Report(item.Id, finalStatus, currentDone, ordered.Count);
-                        gate.Release();
+                        // Release the gate exactly once, even if progress reporting throws,
+                        // so Task.WhenAll cannot deadlock on a leaked semaphore.
+                        try
+                        {
+                            if (_reportOverride is not null)
+                                await _reportOverride(progress, item.Id, finalStatus, currentDone, total);
+                            else
+                                progress.Report(item.Id, finalStatus, currentDone, total);
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Trace.TraceWarning($"Progress report failed for chunk {item.Id}: {ex.Message}");
+                        }
+                        finally
+                        {
+                            gate.Release();
+                        }
                     }
                 }, CancellationToken.None));
             }
@@ -171,7 +204,8 @@ public sealed class BatchRenderer
                 r.Intensity,
                 r.Instruct,
                 r.PauseAfterMs,
-                r.ProjectId))
+                r.ProjectId,
+                r.Status))
             .ToListAsync(ct);
 
         IReadOnlyList<CharacterVoiceProfile> profiles;
@@ -235,5 +269,6 @@ public sealed class BatchRenderer
         double Intensity,
         string Instruct,
         int? PauseAfterMs,
-        int? ProjectId);
+        int? ProjectId,
+        string Status);
 }
