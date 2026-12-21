@@ -140,3 +140,54 @@ the LLM contract does not leak into SoundStage.
 - The test project references only AnnotationStudio (which references Core). It does NOT
   reference Gateway, so it is unaffected by sibling edits there.
 - Not committed, per instructions.
+
+## 5. Deterministic parser (M1) — wiring plan for ScriptComponent (M0-B thread)
+
+Added 2026-12-21 as NEW files only, under
+`src\AudioNovelify.AnnotationStudio\Parsing\`:
+
+| File | Role |
+|---|---|
+| `ParsedLine.cs` | `ParsedLine` record + `LineKind`/`TagKind`/`ScriptLocale` enums |
+| `QuoteSpanScanner.cs` | quote-stack machine: EN straight/curly, VI, JA `「」『』`, ZH `“”‘’「」`, `«»`; nesting; unclosed-quote auto-close at paragraph end (confidence 0.6, never throws) |
+| `SpeakerTagger.cs` | EN/VI/JA/ZH dialogue-tag tables (named/pronoun/colon), 40-char adjacency window (R3), JA particle strip, ZH trailing-verb trim, thought-verb detection |
+| `CastResolver.cs` | cast + alias resolution on Core `VoiceMap` semantics (case-insensitive): exact 0.95, alias 0.90, diacritic-folded/edit-distance-1 near match 0.7, unknown verbatim 0.6, pronoun via last-speaker ≤ 0.5 |
+| `LineTyper.cs` | orchestrator: text → typed `ParsedLine[]` (narration/dialogue/thought), `ToChunk` maps to Core `ScriptChunk` (`Status` = `pending` / `needs-llm`) |
+| `EscalationGate.cs` | `Split` (threshold 0.7 default) + `BuildPayload` (escalated lines with ±1 paragraph context) |
+
+Tests: `tests\AudioNovelify.AnnotationStudio.Tests\Parsing\` — 99 new tests
+(table-driven per language, quote variants, unbalanced-quote zoo, alias resolution,
+ambiguity, escalation counts). Project total: 147 passed, 0 failed.
+
+### Where the deterministic pass goes (ScriptComponent, M0-B owns that file)
+
+In `ScriptComponent.GenerateAsync` (and the per-section loop sketched in §1 above),
+call the parser BEFORE the LLM pass, per section:
+
+```csharp
+var typer = new LineTyper(new CastResolver(
+    castNames: acc.KnownCharacters,          // SceneSummaryAccumulator rolling name union
+    aliasOf: profileDict));                  // CharacterVoiceProfile.AliasOf entries
+
+var parsed  = typer.Parse(section.Text);     // deterministic, ~ms, zero LLM
+var gate    = EscalationGate.Split(parsed);  // needs-llm vs pending split
+
+// 1. Confident lines: straight to ScriptChunk via typer.ToChunk(line, id++, 0.7).
+// 2. Escalated lines: EscalationGate.BuildPayload(parsed, section.Text) — send ONLY
+//    these (+context) to the LLM for speaker/emotion, instead of the whole section.
+// 3. ZeroEscalations sections: skip the attribution LLM call entirely.
+```
+
+Contract notes for the LLM pass (Gateway owner):
+- The escalation prompt should include the deterministic draft
+  (`speakerGuess`, `confidence`, `tagKind`) so the model corrects rather than invents.
+- `ParsedLine.RawSpeakerName` carries the un-resolved tag text; keep it out of TTS.
+- `ParsedLine.PauseAfterMs` (1000 ms paragraph cue) flows into `ScriptChunk.PauseAfterMs`
+  untouched — §2's rule applies unchanged.
+- Emotion stays the LLM's job for now; the parser emits `neutral`/0.5 by contract.
+
+### Known v1 boundaries (deliberate)
+- JA/ZH tag tables ship (smaller verb classes than the brainstorm's v1.1 list);
+  single-voice compression (P5) and lexicon emotion (P7) are not implemented.
+- `ScriptLocale` exists but auto-detection is not wired; the tagger runs all locale
+  tables and lets the patterns decide (cheap, deterministic).

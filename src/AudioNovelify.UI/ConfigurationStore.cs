@@ -39,6 +39,15 @@ public sealed class ConfigurationStore
     public string SidecarUrl { get; set; } = "http://127.0.0.1:4200";
     public int? ActiveProjectId { get; set; }
 
+    /// <summary>Configurable BGM/mood library directory (SoundStage MoodLibrary). Empty = default under DataDir.</summary>
+    public string BgmLibraryDir { get; set; } = "";
+
+    /// <summary>Configurable scene-image folder for video export (manual-folder provider). Empty = projects\scene-images.</summary>
+    public string SceneImagesDir { get; set; } = "";
+
+    /// <summary>Configurable ffmpeg executable path. Empty = auto-detect on PATH.</summary>
+    public string FfmpegPath { get; set; } = "";
+
     internal static string ProtectSecret(string plaintext)
     {
         var bytes = ProtectedData.Protect(
@@ -113,6 +122,9 @@ public sealed class ConfigurationStore
             if (!string.IsNullOrWhiteSpace(snapshot.SidecarUrl))
                 SidecarUrl = snapshot.SidecarUrl!;
             ActiveProjectId = snapshot.ActiveProjectId;
+            BgmLibraryDir = snapshot.BgmLibraryDir ?? "";
+            SceneImagesDir = snapshot.SceneImagesDir ?? "";
+            FfmpegPath = snapshot.FfmpegPath ?? "";
         }
         catch (Exception ex)
         {
@@ -164,6 +176,9 @@ public sealed class ConfigurationStore
             SidecarScriptPath = SidecarScriptPath,
             SidecarUrl = SidecarUrl,
             ActiveProjectId = ActiveProjectId,
+            BgmLibraryDir = BgmLibraryDir,
+            SceneImagesDir = SceneImagesDir,
+            FfmpegPath = FfmpegPath,
         };
 
         var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
@@ -189,5 +204,8 @@ public sealed class ConfigurationStore
         public string? SidecarScriptPath { get; set; }
         public string? SidecarUrl { get; set; }
         public int? ActiveProjectId { get; set; }
+        public string? BgmLibraryDir { get; set; }
+        public string? SceneImagesDir { get; set; }
+        public string? FfmpegPath { get; set; }
     }
 }

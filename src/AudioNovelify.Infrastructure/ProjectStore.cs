@@ -271,6 +271,206 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 .ToListAsync(ct);
         }, ct);
 
+    // ---- Per-chapter annotation checkpointing (M0 backbone) ----
+    //
+    // The checkpointing contract consumed by the annotation writer (AnnotationStudio):
+    //   1. Append chapters one at a time with InsertChapterScriptAsync.
+    //   2. After an app restart, ask GetNextChapterToAnnotateAsync for the first chapter
+    //      index with no rows and resume there; chapters below it are already saved.
+    //   3. Rows for a re-annotated chapter are replaced with ReplaceChapterScriptAsync
+    //      (other chapters' rows and render status untouched).
+
+    /// <summary>
+    /// Appends annotated chunks as script rows for one chapter. Rows are always inserted
+    /// (never matched or replaced): this is the checkpoint append path, and it must not
+    /// disturb rows of other chapters or their render status.
+    /// </summary>
+    public Task<IReadOnlyList<ScriptRow>> InsertChapterScriptAsync(
+        int projectId,
+        int chapterIndex,
+        IReadOnlyList<ScriptChunk> chunks,
+        CancellationToken ct = default)
+    {
+        if (chapterIndex < 0)
+            throw new ArgumentOutOfRangeException(nameof(chapterIndex), "Chapter index must be zero-based and non-negative.");
+
+        return SqliteStorageHelper.ExecuteWriteAsync<IReadOnlyList<ScriptRow>>(dbFactory, async db =>
+        {
+            _ = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
+                ?? throw new InvalidOperationException($"Project {projectId} not found.");
+
+            var added = new List<ScriptRow>(chunks.Count);
+            foreach (var c in chunks)
+            {
+                var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
+                var row = new ScriptRow
+                {
+                    ProjectId = projectId,
+                    Speaker = speaker,
+                    Text = c.Text,
+                    Emotion = c.Emotion,
+                    Intensity = c.Intensity,
+                    Instruct = c.Instruct,
+                    Status = "pending",
+                    PauseAfterMs = c.PauseAfterMs,
+                    ChapterIndex = chapterIndex,
+                };
+                db.ScriptRows.Add(row);
+                added.Add(row);
+            }
+
+            var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct);
+            if (project is not null)
+                project.UpdatedAtUtc = DateTime.UtcNow;
+
+            await db.SaveChangesAsync(ct);
+
+            var ids = added.Select(r => r.Id).ToList();
+            var saved = await db.ScriptRows
+                .AsNoTracking()
+                .Where(r => ids.Contains(r.Id))
+                .OrderBy(r => r.Id)
+                .ToListAsync(ct);
+            return saved;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Replaces every script row of one chapter with the given chunks (same transaction):
+    /// old chapter rows are deleted, new rows are inserted with the chapter index, and
+    /// characters seen in the new chunks are added when missing. Other chapters, and their
+    /// render status, are untouched.
+    /// </summary>
+    public Task<IReadOnlyList<ScriptRow>> ReplaceChapterScriptAsync(
+        int projectId,
+        int chapterIndex,
+        IReadOnlyList<ScriptChunk> chunks,
+        CancellationToken ct = default)
+    {
+        if (chapterIndex < 0)
+            throw new ArgumentOutOfRangeException(nameof(chapterIndex), "Chapter index must be zero-based and non-negative.");
+
+        return SqliteStorageHelper.ExecuteWriteAsync<IReadOnlyList<ScriptRow>>(dbFactory, async db =>
+        {
+            _ = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
+                ?? throw new InvalidOperationException($"Project {projectId} not found.");
+
+            var old = await db.ScriptRows
+                .Where(r => r.ProjectId == projectId && r.ChapterIndex == chapterIndex)
+                .ToListAsync(ct);
+            if (old.Count > 0)
+                db.ScriptRows.RemoveRange(old);
+
+            var added = new List<ScriptRow>(chunks.Count);
+            foreach (var c in chunks)
+            {
+                var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
+                var row = new ScriptRow
+                {
+                    ProjectId = projectId,
+                    Speaker = speaker,
+                    Text = c.Text,
+                    Emotion = c.Emotion,
+                    Intensity = c.Intensity,
+                    Instruct = c.Instruct,
+                    Status = "pending",
+                    PauseAfterMs = c.PauseAfterMs,
+                    ChapterIndex = chapterIndex,
+                };
+                db.ScriptRows.Add(row);
+                added.Add(row);
+            }
+
+            // Ensure speakers exist as characters (add-only; existing settings untouched).
+            var existingNames = await db.Characters
+                .Where(c => c.ProjectId == projectId)
+                .Select(c => c.Name)
+                .ToListAsync(ct);
+            var seen = new HashSet<string>(existingNames, StringComparer.OrdinalIgnoreCase);
+            foreach (var c in chunks)
+            {
+                var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
+                if (seen.Add(speaker))
+                    db.Characters.Add(new CharacterRow { ProjectId = projectId, Name = speaker });
+            }
+
+            var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct);
+            if (project is not null)
+                project.UpdatedAtUtc = DateTime.UtcNow;
+
+            await db.SaveChangesAsync(ct);
+
+            var ids = added.Select(r => r.Id).ToList();
+            var saved = await db.ScriptRows
+                .AsNoTracking()
+                .Where(r => ids.Contains(r.Id))
+                .OrderBy(r => r.Id)
+                .ToListAsync(ct);
+            return saved;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Returns the lowest expected chapter index whose actual row count differs from the
+    /// expected count, for in-chapter resume (a chapter only partially written before a
+    /// crash). Returns null when every chapter in <paramref name="expectedCounts"/> is
+    /// complete.
+    /// </summary>
+    public async Task<int?> GetIncompleteChapterAsync(
+        int projectId,
+        IReadOnlyDictionary<int, int> expectedCounts,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var counts = await db.ScriptRows
+            .AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.ChapterIndex != null)
+            .GroupBy(r => r.ChapterIndex!.Value)
+            .Select(g => new { Chapter = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+
+        foreach (var (chapter, expected) in expectedCounts.OrderBy(kv => kv.Key))
+        {
+            var actual = counts.FirstOrDefault(c => c.Chapter == chapter)?.Count ?? 0;
+            if (actual != expected)
+                return chapter;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resume helper for per-chapter annotation: returns the first chapter index (0-based,
+    /// within <paramref name="expectedChapters"/>) that has no script rows. Returns null
+    /// when every expected chapter already has rows. Gaps below the highest written index
+    /// are found by scanning the expected range in order.
+    /// </summary>
+    public async Task<int?> GetNextChapterToAnnotateAsync(
+        int projectId,
+        int expectedChapters,
+        CancellationToken ct = default)
+    {
+        if (expectedChapters <= 0)
+            return null;
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var present = await db.ScriptRows
+            .AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.ChapterIndex != null)
+            .Select(r => r.ChapterIndex!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+
+        var presentSet = new HashSet<int>(present);
+        for (var chapter = 0; chapter < expectedChapters; chapter++)
+        {
+            if (!presentSet.Contains(chapter))
+                return chapter;
+        }
+
+        return null;
+    }
+
     public Task ApplyReviewedScriptAsync(
         int projectId,
         IReadOnlyList<ScriptChunk> reviewed,

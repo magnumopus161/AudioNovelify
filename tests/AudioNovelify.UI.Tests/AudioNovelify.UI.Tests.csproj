@@ -11,6 +11,18 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Pure planning types linked from the Uno app (Uno targets net10.0-desktop;
+         not referenceable here). Same pattern as ConfigurationStore coverage. -->
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\OutputPlan.cs" Link="Linked\OutputPlan.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\SceneImageProvider.cs" Link="Linked\SceneImageProvider.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\SectionAnnotationRunner.cs" Link="Linked\SectionAnnotationRunner.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AudioNovelify.UI\AudioNovelify.UI.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.AnnotationStudio\AudioNovelify.AnnotationStudio.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.SoundStage\AudioNovelify.SoundStage.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.VisualExport\AudioNovelify.VisualExport.csproj" />
   </ItemGroup>
 </Project>

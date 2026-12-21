@@ -1,7 +1,9 @@
 using System.Runtime.ExceptionServices;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.SoundStage;
 using AudioNovelify.UI;
+using AudioNovelify.VisualExport;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -30,7 +32,12 @@ public sealed class AppServices : IAsyncDisposable
         string projectsDir,
         string wavDir,
         string designedVoicesDir,
-        string datasetsDir)
+        string datasetsDir,
+        string bgmLibraryDir,
+        string sceneImagesDir,
+        AudioMixer mixer,
+        FfmpegRunner ffmpeg,
+        Func<string?> ffmpegPathResolver)
     {
         Config = config;
         DbFactory = dbFactory;
@@ -51,6 +58,11 @@ public sealed class AppServices : IAsyncDisposable
         WavDir = wavDir;
         DesignedVoicesDir = designedVoicesDir;
         DatasetsDir = datasetsDir;
+        BgmLibraryDir = bgmLibraryDir;
+        SceneImagesDir = sceneImagesDir;
+        Mixer = mixer;
+        Ffmpeg = ffmpeg;
+        ResolveFfmpegPath = ffmpegPathResolver;
     }
 
     public ConfigurationStore Config { get; }
@@ -72,6 +84,58 @@ public sealed class AppServices : IAsyncDisposable
     public string WavDir { get; }
     public string DesignedVoicesDir { get; }
     public string DatasetsDir { get; }
+
+    /// <summary>Configurable BGM/mood asset library directory (SoundStage MoodLibrary).</summary>
+    public string BgmLibraryDir { get; }
+
+    /// <summary>Configurable scene-image folder for video export (manual-folder provider v1).</summary>
+    public string SceneImagesDir { get; }
+
+    /// <summary>Shared AudioMixer instance; degrades to voice-only when the library is empty.</summary>
+    public AudioMixer Mixer { get; }
+
+    /// <summary>Shared ffmpeg process runner with timeout support.</summary>
+    public FfmpegRunner Ffmpeg { get; }
+
+    /// <summary>Resolves the configured ffmpeg executable path, or null to auto-detect on PATH.</summary>
+    private Func<string?> ResolveFfmpegPath { get; }
+
+    /// <summary>
+    /// Locator honoring the user's configured ffmpeg path (Setup screen), falling
+    /// back to PATH auto-detection. Used by the video-export command builder.
+    /// </summary>
+    public IFfmpegLocator FfmpegLocator => new ConfiguredFfmpegLocator(ResolveFfmpegPath);
+
+    private sealed class ConfiguredFfmpegLocator(Func<string?> pathResolver) : IFfmpegLocator
+    {
+        public string? FindFfmpeg()
+        {
+            var configured = pathResolver();
+            if (!string.IsNullOrWhiteSpace(configured))
+                return configured.Trim();
+            return new PathFfmpegLocator().FindFfmpeg();
+        }
+    }
+
+    /// <summary>
+    /// Loads (or creates) the mood/BGM library. A missing manifest yields an
+    /// empty library (voice-only mixing), never a crash. An unreadable or
+    /// licensing-invalid library degrades to voice-only with a logged warning.
+    /// </summary>
+    public MoodLibrary LoadMoodLibrary()
+    {
+        try
+        {
+            return MoodLibrary.Load(BgmLibraryDir);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            LogError($"BGM library load degraded to voice-only ('{BgmLibraryDir}'): {ex.Message}");
+            System.Diagnostics.Trace.TraceWarning($"BGM library load failed: {ex.Message}");
+            // Empty library in a scratch dir: resolves nothing, so mixing is voice-only.
+            return MoodLibrary.Load(Path.Combine(Path.GetTempPath(), "AudioNovelify-bgm-empty"));
+        }
+    }
 
     public string ProjectWavDir(int projectId) => StoragePaths.ProjectWavDir(ProjectsDir, projectId);
 
@@ -129,11 +193,26 @@ public sealed class AppServices : IAsyncDisposable
         var wavDir = Path.Combine(storage.DataDir, "wav");
         var designedVoicesDir = Path.Combine(storage.DataDir, "designed_voices");
         var datasetsDir = Path.Combine(storage.DataDir, "datasets");
+        var bgmLibraryDir = string.IsNullOrWhiteSpace(storage.Config.BgmLibraryDir)
+            ? StoragePaths.DefaultDataDir("bgm-library")
+            : storage.Config.BgmLibraryDir.Trim();
+        var sceneImagesDir = string.IsNullOrWhiteSpace(storage.Config.SceneImagesDir)
+            ? Path.Combine(projectsDir, "scene-images")
+            : storage.Config.SceneImagesDir.Trim();
 
         Directory.CreateDirectory(projectsDir);
         Directory.CreateDirectory(wavDir);
         Directory.CreateDirectory(designedVoicesDir);
         Directory.CreateDirectory(datasetsDir);
+        try
+        {
+            Directory.CreateDirectory(bgmLibraryDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            storage.Config.BgmLibraryDir = string.Empty;
+            System.Diagnostics.Trace.TraceWarning($"BGM library dir '{bgmLibraryDir}' not creatable: {ex.Message}");
+        }
 
         var projects = new ProjectStore(storage.DbFactory);
         var jobs = new JobStore(storage.DbFactory);
@@ -164,11 +243,19 @@ public sealed class AppServices : IAsyncDisposable
         var renderer = new BatchRenderer(tts, storage.DbFactory, wavDir);
         var host = new AppHost(tts, getTtsSettings, queue, renderer, jobs, progress, storage.DataDir, storage.StorageWarning);
 
+        // SoundStage: mixer with a per-mix lazily loaded mood library so manifest
+        // edits are picked up without an app restart.
+        var mixer = new AudioMixer();
+        // VisualExport: shared runner (default 30-min timeout inside) + configured ffmpeg path.
+        var ffmpegRunner = new FfmpegRunner();
+        Func<string?> getFfmpegPath = () => storage.Config.FfmpegPath;
+
         return new AppServices(
             storage.Config, storage.DbFactory, projects, jobs, http, queue, progress,
             tts, llm, lora, renderer, host,
             storage.DataDir, storage.DbPath, storage.StorageWarning,
-            projectsDir, wavDir, designedVoicesDir, datasetsDir);
+            projectsDir, wavDir, designedVoicesDir, datasetsDir,
+            bgmLibraryDir, sceneImagesDir, mixer, ffmpegRunner, getFfmpegPath);
     }
 
     public void LogError(string message)

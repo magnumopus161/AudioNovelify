@@ -68,6 +68,9 @@ public sealed class SetupComponent : Component
         var (annotatePromptPath, setAnnotatePromptPath) = UseState(services.Config.AnnotatePromptPath);
         var (reviewPromptPath, setReviewPromptPath) = UseState(services.Config.ReviewPromptPath);
         var (sidecarUrl, setSidecarUrl) = UseState(services.Config.SidecarUrl);
+        var (bgmLibraryDir, setBgmLibraryDir) = UseState(services.Config.BgmLibraryDir);
+        var (sceneImagesDir, setSceneImagesDir) = UseState(services.Config.SceneImagesDir);
+        var (ffmpegPath, setFfmpegPath) = UseState(services.Config.FfmpegPath);
 
         var (status, setStatus) = UseState("");
         var (isTesting, setIsTesting) = UseState(false);
@@ -473,6 +476,9 @@ public sealed class SetupComponent : Component
                 services.Config.SidecarUrl = string.IsNullOrWhiteSpace(sidecarUrl)
                     ? "http://127.0.0.1:4200"
                     : sidecarUrl.Trim();
+                services.Config.BgmLibraryDir = bgmLibraryDir.Trim();
+                services.Config.SceneImagesDir = sceneImagesDir.Trim();
+                services.Config.FfmpegPath = ffmpegPath.Trim();
                 await services.Config.SaveAsync();
 
                 var (_, refreshedMessage) = await services.Host.RefreshTtsStatusAsync();
@@ -678,6 +684,28 @@ public sealed class SetupComponent : Component
             TextBox(sidecarUrl, setSidecarUrl, placeholderText: "http://127.0.0.1:4200", header: "LoRA Sidecar URL (optional)").StudioInput()
         ));
 
+        var mediaPanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Media & Video Export"),
+            StudioUI.PathInputRow(
+                bgmLibraryDir,
+                setBgmLibraryDir,
+                services.BgmLibraryDir,
+                "BGM library directory (manifest.json + assets)",
+                setBgmLibraryDir),
+            StudioUI.PathInputRow(
+                sceneImagesDir,
+                setSceneImagesDir,
+                services.SceneImagesDir,
+                "Scene images folder (0001.png per chunk, or placeholder.png)",
+                setSceneImagesDir),
+            StudioUI.PathInputRow(
+                ffmpegPath,
+                setFfmpegPath,
+                "(auto-detect on PATH)",
+                "ffmpeg executable path (optional)",
+                setFfmpegPath),
+            StudioUI.MicroText("BGM mixing is voice-only when the library has no manifest or assets; scene images fall back to placeholder.png. Saved into config.json.")));
+
         Element storageWarningCard = !string.IsNullOrWhiteSpace(services.StorageWarning)
             ? Border(
                     StudioUI.Columns(10,
@@ -704,7 +732,8 @@ public sealed class SetupComponent : Component
                 storageWarningCard,
                 StudioUI.Columns(16,
                     (GridSize.Star(1), ttsPanel.VAlign(VerticalAlignment.Top)),
-                    (GridSize.Star(1), llmPanel.VAlign(VerticalAlignment.Top)))),
+                    (GridSize.Star(1), llmPanel.VAlign(VerticalAlignment.Top))),
+                mediaPanel),
             maxWidth: 1060);
     }
 

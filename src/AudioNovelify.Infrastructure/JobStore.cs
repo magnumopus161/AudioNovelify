@@ -73,4 +73,62 @@ public sealed class JobStore
         db.ChangeTracker.Clear();
         return reset;
     }
+
+    // ---- Per-chapter annotation checkpoint helpers (M0 backbone) ----
+    // Thin wrappers over ProjectStore chapter APIs for callers that hold a JobStore (the
+    // render/annotation worker side), so the resume API does not require constructing a
+    // separate store.
+
+    /// <summary>
+    /// First chapter (0-based) among <paramref name="expectedChapters"/> that has no script
+    /// rows, or null when all are present. Delegates to
+    /// <see cref="ProjectStore.GetNextChapterToAnnotateAsync"/>.
+    /// </summary>
+    public async Task<int?> GetNextChapterToAnnotateAsync(
+        int projectId,
+        int expectedChapters,
+        CancellationToken ct = default)
+    {
+        var store = CreateStore();
+        return await store.GetNextChapterToAnnotateAsync(projectId, expectedChapters, ct);
+    }
+
+    /// <summary>
+    /// Appends one chapter's annotated rows (checkpoint write). Delegates to
+    /// <see cref="ProjectStore.InsertChapterScriptAsync"/>.
+    /// </summary>
+    public Task<IReadOnlyList<ScriptRow>> InsertChapterScriptAsync(
+        int projectId,
+        int chapterIndex,
+        IReadOnlyList<AudioNovelify.Core.ScriptChunk> chunks,
+        CancellationToken ct = default)
+    {
+        var store = CreateStore();
+        return store.InsertChapterScriptAsync(projectId, chapterIndex, chunks, ct);
+    }
+
+    /// <summary>
+    /// Replaces one chapter's rows (checkpoint re-annotation). Delegates to
+    /// <see cref="ProjectStore.ReplaceChapterScriptAsync"/>.
+    /// </summary>
+    public Task<IReadOnlyList<ScriptRow>> ReplaceChapterScriptAsync(
+        int projectId,
+        int chapterIndex,
+        IReadOnlyList<AudioNovelify.Core.ScriptChunk> chunks,
+        CancellationToken ct = default)
+    {
+        var store = CreateStore();
+        return store.ReplaceChapterScriptAsync(projectId, chapterIndex, chunks, ct);
+    }
+
+    private ProjectStore CreateStore() => _factory is not null
+        ? new ProjectStore(_factory)
+        // Single-context mode: wrap the shared context in a one-off factory so the store's
+        // write-retry helper still owns a disposable context.
+        : new ProjectStore(new SingleContextFactory(_db!));
+
+    private sealed class SingleContextFactory(NovelDbContext db) : IDbContextFactory<NovelDbContext>
+    {
+        public NovelDbContext CreateDbContext() => db;
+    }
 }

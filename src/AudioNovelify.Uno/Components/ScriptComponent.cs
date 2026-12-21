@@ -2,6 +2,7 @@ using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
+using AudioNovelify.Uno.Services;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Xaml;
@@ -27,6 +28,7 @@ public sealed class ScriptComponent : Component
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
         var (rows, setRows) = UseState(new List<ScriptRow>());
+        var (sceneCueCount, setSceneCueCount) = UseState(0);
 
         UseEffect(() =>
         {
@@ -37,7 +39,12 @@ public sealed class ScriptComponent : Component
                 {
                     var loaded = await services.Projects.GetScriptRowsAsync(project.Id);
                     if (!disposed)
+                    {
                         setRows(loaded.ToList());
+                        var cues = await new SceneCueStore().LoadAsync(StoragePaths.ProjectRootDir(services.ProjectsDir, project.Id));
+                        if (!disposed)
+                            setSceneCueCount(cues.Count);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -90,16 +97,53 @@ public sealed class ScriptComponent : Component
             return ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Annotating script...", async () =>
             {
                 var cfg = services.Config;
-                var (sysPrompt, usrPrompt) = PromptService.Resolve(
-                    cfg.AnnotatePromptPath, DefaultAnnotateSystem, DefaultAnnotateUser);
-                var annotator = new LlmScriptAnnotator(services.Llm, sysPrompt, usrPrompt);
-                var chunks = await annotator.AnnotateAsync(bookText);
+                var (customSys, customUsr) = PromptService.Resolve(
+                    cfg.AnnotatePromptPath, "", "");
+                // The custom template is a style preamble on each per-scene prompt;
+                // the JSON contract must stay because the parser validates it.
+                var preamble = customUsr is { Length: > 0 } && !string.IsNullOrWhiteSpace(customSys)
+                    ? $"{customSys.Trim()}\n\n{customUsr.Trim()}"
+                    : string.IsNullOrWhiteSpace(customUsr) ? null : customUsr.Trim();
 
-                services.ClearProjectWavs(project.Id);
+                // Per-section annotation with sliding-window scene state; each section is
+                // one LLM call with defensive parsing and a punctuation-based pause prefill.
+                var runner = new SectionAnnotationRunner(services.Llm);
+                var result = await runner.AnnotateAsync(
+                    bookText,
+                    AnnotationStudio.AnnotationPromptBuilder.DefaultSystemPrompt,
+                    preamble,
+                    p => setStatus($"Annotating scene {p.Done} of {p.Total}..."));
+
+                // Catastrophic fallback: if no section produced chunks, retry the
+                // legacy whole-book single-shot path before giving up.
+                IReadOnlyList<ScriptChunk> chunks = result.Chunks;
+                if (chunks.Count == 0)
+                {
+                    setStatus("Section annotation produced no chunks; falling back to single-shot...");
+                    var annotator = new LlmScriptAnnotator(
+                        services.Llm,
+                        string.IsNullOrWhiteSpace(customSys) ? DefaultAnnotateSystem : customSys,
+                        string.IsNullOrWhiteSpace(preamble) ? DefaultAnnotateUser : preamble + "\n\n" + DefaultAnnotateUser);
+                    chunks = await annotator.AnnotateAsync(bookText);
+                }
+
+                // Diff-and-update replace: ProjectStore keeps row Ids and Status for
+                // unchanged content, so rendered audio and manual edits survive
+                // re-annotation. Wav files are deliberately NOT cleared here.
                 var updated = await services.Projects.ReplaceScriptAsync(project.Id, chunks, bookText);
                 setRows(updated.ToList());
+
+                var projectRoot = StoragePaths.ProjectRootDir(services.ProjectsDir, project.Id);
+                await new SceneCueStore().SaveAsync(projectRoot, result.Cues);
+                setSceneCueCount(result.Cues.Count);
+
                 projectCtx.RefreshProjects();
-                setStatus($"Generated {updated.Count} chunks for '{project.Name}'.");
+                var notes = result.Chunks.Count == 0
+                    ? " (single-shot fallback)"
+                    : result.FailedSectionCount > 0
+                        ? $" ({result.FailedSectionCount} section(s) fell back to unannotated chunks)"
+                        : "";
+                setStatus($"Generated {updated.Count} chunks for '{project.Name}' across {result.SectionCount} scene(s).{notes}");
             }, "Generate failed");
         }
 
@@ -170,7 +214,10 @@ public sealed class ScriptComponent : Component
             StudioUI.Rows(10,
                 (GridSize.Auto, StudioUI.Columns(8,
                     (GridSize.Star(1), StudioUI.SectionTitle("Annotated Chunks")),
-                    (GridSize.Auto, StudioUI.Badge($"{rows.Count} chunks", rows.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral)))),
+                        (GridSize.Auto, StudioUI.Badge($"{rows.Count} chunks", rows.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral)),
+                    (GridSize.Auto, sceneCueCount > 0
+                        ? StudioUI.Badge($"{sceneCueCount} scene cues", BadgeTone.Accent)
+                        : Empty()))),
                 (GridSize.Star(1), chunkListContent)));
 
         return StudioUI.ProjectWorkspacePage(

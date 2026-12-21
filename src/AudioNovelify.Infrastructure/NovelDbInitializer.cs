@@ -144,6 +144,118 @@ public static class NovelDbInitializer
                         """, ct);
                 }
 
+                // ---- M0 durable-backbone schema batch (additive only, idempotent) ----
+
+                // Per-chapter annotation checkpointing: zero-based chapter position of each
+                // script row. Nullable: rows without a chapter stay compatible.
+                if (!await ColumnExistsAsync(conn, "scripts", "ChapterIndex", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "scripts" ADD COLUMN "ChapterIndex" INTEGER NULL;
+                        """, ct);
+                }
+
+                // Nullable series membership on projects (M3 series tables).
+                if (!await ColumnExistsAsync(conn, "projects", "SeriesId", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "projects" ADD COLUMN "SeriesId" INTEGER NULL;
+                        """, ct);
+                }
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE INDEX IF NOT EXISTS "IX_projects_SeriesId"
+                    ON "projects" ("SeriesId");
+                    """, ct);
+
+                // Content-hash keyed takes: reuse of unchanged content instead of paying TTS.
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "takes" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "ChunkHash" TEXT NOT NULL,
+                        "VoiceParamsHash" TEXT NOT NULL,
+                        "WavPath" TEXT NOT NULL,
+                        "CreatedAtUtc" TEXT NOT NULL,
+                        "IsActive" INTEGER NOT NULL
+                    );
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE INDEX IF NOT EXISTS "IX_takes_ChunkHash_VoiceParamsHash"
+                    ON "takes" ("ChunkHash", "VoiceParamsHash");
+                    """, ct);
+
+                // Annotation undo journal (snapshot/restore entries).
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "undo_journal" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "ProjectId" INTEGER NULL,
+                        "OpKind" TEXT NOT NULL,
+                        "PayloadJson" TEXT NOT NULL,
+                        "CreatedAtUtc" TEXT NOT NULL,
+                        "IsRestored" INTEGER NOT NULL
+                    );
+                    """, ct);
+
+                // Pipeline run + per-stage persistence (resume support).
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "pipeline_runs" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "ProjectId" INTEGER NOT NULL,
+                        "Status" TEXT NOT NULL,
+                        "CurrentStage" TEXT NOT NULL,
+                        "CostSpent" REAL NOT NULL,
+                        "CreatedAtUtc" TEXT NOT NULL
+                    );
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE INDEX IF NOT EXISTS "IX_pipeline_runs_ProjectId"
+                    ON "pipeline_runs" ("ProjectId");
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "pipeline_stages" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "RunId" INTEGER NOT NULL,
+                        "Stage" TEXT NOT NULL,
+                        "Status" TEXT NOT NULL,
+                        "StartedAtUtc" TEXT NULL,
+                        "FinishedAtUtc" TEXT NULL,
+                        "Error" TEXT NULL,
+                        CONSTRAINT "FK_pipeline_stages_pipeline_runs_RunId" FOREIGN KEY ("RunId") REFERENCES "pipeline_runs" ("Id") ON DELETE CASCADE
+                    );
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE INDEX IF NOT EXISTS "IX_pipeline_stages_RunId"
+                    ON "pipeline_stages" ("RunId");
+                    """, ct);
+
+                // Minimal series tables (M3 backbone).
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "series" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "Name" TEXT NOT NULL
+                    );
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE TABLE IF NOT EXISTS "series_characters" (
+                        "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        "SeriesId" INTEGER NOT NULL,
+                        "Name" TEXT NOT NULL,
+                        "VisualDescription" TEXT NOT NULL,
+                        "VoiceJson" TEXT NOT NULL,
+                        CONSTRAINT "FK_series_characters_series_SeriesId" FOREIGN KEY ("SeriesId") REFERENCES "series" ("Id") ON DELETE CASCADE
+                    );
+                    """, ct);
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_series_characters_SeriesId_Name"
+                    ON "series_characters" ("SeriesId", "Name");
+                    """, ct);
+
                 break;
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode is 14 or 5 or 8)
