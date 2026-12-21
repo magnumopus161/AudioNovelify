@@ -151,6 +151,7 @@ public sealed class AudioNovelifyApp : Component
             "designer" => ProjectScoped("designer", () => Component<DesignerComponent>()),
             "editor" => ProjectScoped("editor", () => Component<EditorComponent>()),
             "result" => ProjectScoped("result", () => Component<ResultComponent>()),
+            "episode" => ProjectScoped("episode", () => Component<EpisodeComponent>()),
             "dataset" => Component<DatasetComponent>(),
             "training" => Component<TrainingComponent>(),
             "setup" => Component<SetupComponent>(),
@@ -180,6 +181,7 @@ public sealed class AudioNovelifyApp : Component
             ("Voice Designer", "Microphone", "designer", null),
             ("Editor", "Edit", "editor", activeSummary is { ScriptCount: > 0 } ? $"{activeSummary.RenderedCount}/{activeSummary.ScriptCount}" : null),
             ("Result", "Save", "result", null),
+            ("Episode", "Play", "episode", null),
         };
 
         var scopeCardChildren = new List<Element>

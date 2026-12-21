@@ -1,6 +1,7 @@
 using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.Infrastructure.VoicePacks;
 using AudioNovelify.UI;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
@@ -27,6 +28,9 @@ public sealed class VoicesComponent : Component
         var (newAliasOf, setNewAliasOf) = UseState("");
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
+        // Voice-pack dialog state (M3 cast packs): pending apply summary + import file path.
+        var (packSummary, setPackSummary) = UseState<PackApplyResult?>(null);
+        var (importPath, setImportPath) = UseState("");
 
         UseEffect(() =>
         {
@@ -245,16 +249,62 @@ public sealed class VoicesComponent : Component
                 setStatus("Deleted character.");
             }, "Delete failed");
 
+        // ---------- Voice packs (M3 cast-packs F1/F2) ----------
+
+        var packStore = new VoicePackStore(StoragePaths.DefaultDataDir(VoicePackStore.PacksSubfolder));
+
+        Task ImportPackAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Importing voice pack...", async () =>
+            {
+                if (string.IsNullOrWhiteSpace(importPath))
+                {
+                    setStatus("Pick a pack file to import first.");
+                    return;
+                }
+
+                var pack = packStore.ImportFile(importPath);
+                setImportPath("");
+                setStatus($"Imported voice pack '{pack.Name}' ({pack.Entries.Count} entries).");
+            }, "Import pack failed");
+
+        Task ExportPackAsync(VoicePack pack) =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting voice pack...", async () =>
+            {
+                var target = Path.Combine(services.ProjectsDir, StoragePaths.SanitizeFileName(pack.Name, "cast") + VoicePackStore.PackFileExtension);
+                packStore.Export(pack, target);
+                setStatus($"Exported voice pack '{pack.Name}' to {target}.");
+            }, "Export pack failed");
+
+        Task ApplyPackAsync(VoicePack pack) =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, $"Applying voice pack '{pack.Name}'...", async () =>
+            {
+                var result = packStore.Apply(pack, characters);
+                if (result.AppliedCount > 0)
+                {
+                    await services.Projects.SaveCharactersAsync(project.Id, characters);
+                    var reloaded = await services.Projects.GetCharactersAsync(project.Id);
+                    setCharacters(reloaded.ToList());
+                    projectCtx.RefreshProjects();
+                }
+
+                setPackSummary(result);
+                setStatus($"Applied voice pack '{pack.Name}': {result.Summary}");
+            }, "Apply pack failed");
+
         var profiles = characters
             .Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))
             .ToList();
         var voiceResolver = new CharacterVoiceResolverInstance(profiles, fallbackVoice);
+        var lintByCharacter = CastLint.LintByCharacter(
+            characters.Select(c => voiceResolver.Resolve(c.Name)));
 
         var actions = HStack(8,
             isBusy ? ProgressIndeterminate().Width(100) : Empty(),
             Button("Sync from Script", () => _ = SyncFromScriptAsync()).SecondaryButton().IsEnabled(!isBusy),
             Button("Save All", () => _ = SaveAllAsync()).SecondaryButton().IsEnabled(!isBusy),
             Button("Generate Personas", () => _ = GeneratePersonasAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var lintCount = lintByCharacter.Count;
 
         var addPanel = StudioUI.Panel(VStack(12,
             StudioUI.SectionTitle("Add Character"),
@@ -268,6 +318,40 @@ public sealed class VoicesComponent : Component
                     .IsEnabled(!isBusy)))
         ));
 
+        // Voice-pack panel: import a pack file, then apply/export stored packs.
+        var storedPacks = packStore.ListPacks(out var packWarnings);
+        var packRows = new List<Element>();
+        foreach (var p in storedPacks)
+        {
+            packRows.Add(StudioUI.ListRow(
+                StudioUI.Columns(12,
+                    (GridSize.Star(1), StudioUI.CardTitle(p.Name).VAlign(VerticalAlignment.Center)),
+                    (GridSize.Auto, StudioUI.Badge($"{p.Entries.Count} entries")),
+                    (GridSize.Auto, Button("Apply", () => _ = ApplyPackAsync(p)).PrimaryButton().IsEnabled(!isBusy)),
+                    (GridSize.Auto, Button("Export", () => _ = ExportPackAsync(p)).SecondaryButton().IsEnabled(!isBusy)))
+                .WithKey($"pack-{p.Name}")));
+        }
+
+        Element packListSection = storedPacks.Count == 0
+            ? StudioUI.MutedText("No voice packs stored yet. Import a pack file to apply a cast across projects.")
+            : VStack(8, packRows.ToArray());
+
+        var packPanel = StudioUI.Panel(VStack(12,
+            StudioUI.SectionTitle("Voice Packs"),
+            StudioUI.Columns(12,
+                (GridSize.Star(1), TextBox(importPath, setImportPath, placeholderText: "Path to *.voicepack.json", header: "Pack file").StudioInput()),
+                (GridSize.Auto, ReactorHelpers.BrowseFileButton("Browse...", setImportPath, isEnabled: !isBusy).VAlign(VerticalAlignment.Bottom)),
+                (GridSize.Auto, Button("Import Pack", () => _ = ImportPackAsync())
+                    .PrimaryButton()
+                    .VAlign(VerticalAlignment.Bottom)
+                    .IsEnabled(!isBusy))),
+            packListSection,
+            packWarnings.Count > 0 ? StudioUI.MutedText(string.Join("  ", packWarnings)) : Empty()));
+
+        var lintBadge = lintCount > 0
+            ? StudioUI.Badge($"{lintCount} voice conflicts", BadgeTone.Warning)
+            : StudioUI.Badge("No voice conflicts", BadgeTone.Success);
+
         Element charactersSection = characters.Count == 0
             ? StudioUI.EmptyState("No characters configured", "Add a character above or click Sync from Script after annotating.")
             : VStack(10,
@@ -278,9 +362,15 @@ public sealed class VoicesComponent : Component
                         ? $"Effective voice: {resolved.Voice}"
                         : $"Effective voice: {resolved.Voice} | Ref: {Path.GetFileName(resolved.ReferenceWavPath)}";
 
+                    // Cast lint (M3): warn when two characters resolve to the same voice.
+                    Element lintBadgeEl = lintByCharacter.TryGetValue(c.Name, out var lint)
+                        ? StudioUI.Badge($"Shared voice '{lint.Voice}'", BadgeTone.Warning)
+                        : Empty();
+
                     return StudioUI.ListRow(VStack(10,
                         StudioUI.Columns(10,
                             (GridSize.Auto, StudioUI.CardTitle(c.Name).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Auto, lintBadgeEl),
                             (GridSize.Star(1), StudioUI.Badge(resolvedSummary, BadgeTone.Accent).HAlign(HorizontalAlignment.Left)),
                             (GridSize.Auto, Button("Delete", () => _ = DeleteCharacterAsync(c.Id)).DangerButton().IsEnabled(!isBusy))),
                         StudioUI.Divider(),
@@ -305,7 +395,36 @@ public sealed class VoicesComponent : Component
                 })
             );
 
-        return StudioUI.ProjectWorkspacePage(
+        Element? packModal = null;
+        if (packSummary is { } summary)
+        {
+            var summaryBody = VStack(10,
+                HStack(8,
+                    StudioUI.Badge($"{summary.AppliedCount} applied", BadgeTone.Success),
+                    StudioUI.Badge($"{summary.SkippedCount} skipped", BadgeTone.Neutral),
+                    StudioUI.Badge($"{summary.UnmatchedCount} unmatched", summary.UnmatchedCount > 0 ? BadgeTone.Warning : BadgeTone.Neutral)),
+                summary.Applied.Count > 0
+                    ? StudioUI.MutedText($"Applied: {string.Join(", ", summary.Applied)}")
+                    : Empty(),
+                summary.Skipped.Count > 0
+                    ? StudioUI.MutedText($"Skipped (pack carried no voice): {string.Join(", ", summary.Skipped)}")
+                    : Empty(),
+                summary.UnmatchedPackNames.Count > 0
+                    ? StudioUI.MutedText($"Not in this project: {string.Join(", ", summary.UnmatchedPackNames)}")
+                    : Empty());
+
+            packModal = StudioUI.ModalOverlay(
+                "Apply Voice Pack — Summary",
+                "Characters matched case-insensitively by name or alias. Existing voices are only changed where the pack carries one.",
+                summaryBody,
+                HStack(8, Button("Close", () => setPackSummary(null)).PrimaryButton())
+                    .HAlign(HorizontalAlignment.Right),
+                () => setPackSummary(null),
+                maxWidth: 460)
+                .WithKey("pack-apply-summary");
+        }
+
+        var page = StudioUI.ProjectWorkspacePage(
             projectCtx,
             project,
             "Characters & Voices",
@@ -314,9 +433,13 @@ public sealed class VoicesComponent : Component
             status,
             VStack(16,
                 addPanel,
+                packPanel,
                 StudioUI.Columns(8,
                     (GridSize.Star(1), StudioUI.SectionTitle("Cast & Voice Assignments")),
+                    (GridSize.Auto, lintBadge),
                     (GridSize.Auto, StudioUI.Badge($"{characters.Count} characters"))),
                 charactersSection));
+
+        return StudioUI.WithModal(page, packModal);
     }
 }

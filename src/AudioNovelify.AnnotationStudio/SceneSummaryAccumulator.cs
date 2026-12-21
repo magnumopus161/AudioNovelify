@@ -17,11 +17,38 @@ public sealed class SceneSummaryAccumulator
     private readonly List<string> _storyScenes = new();
     private readonly HashSet<string> _characters = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Default constructor for fresh accumulators.</summary>
+    public SceneSummaryAccumulator()
+    {
+    }
+
+    /// <summary>
+    /// Copy constructor for series-memory restore (M3): seeds a new accumulator with the
+    /// scene list and character set of an existing one. Used by
+    /// <see cref="SeriesMemorySerializer.Restore"/> after replaying snapshots.
+    /// </summary>
+    public SceneSummaryAccumulator(SceneSummaryAccumulator other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        _storyScenes.AddRange(other._storyScenes);
+        foreach (var name in other._characters)
+            _characters.Add(name);
+        PreviousSceneSummary = other.PreviousSceneSummary;
+        SceneCount = other.SceneCount;
+    }
+
     /// <summary>Summary of the most recently annotated scene (feeds the next prompt).</summary>
     public string? PreviousSceneSummary { get; private set; }
 
     /// <summary>All character names observed across scenes.</summary>
     public IReadOnlySet<string> KnownCharacters => _characters;
+
+    /// <summary>
+    /// The condensed per-scene summary lines feeding <see cref="StorySoFar"/>
+    /// ("Scene N: ..."), oldest first. Exposed so series memory (M3) can persist and
+    /// restore the exact scene list, not just the truncated rolling narrative.
+    /// </summary>
+    public IReadOnlyList<string> StoryScenes => _storyScenes;
 
     /// <summary>Number of scenes absorbed so far.</summary>
     public int SceneCount { get; private set; }
@@ -76,6 +103,57 @@ public sealed class SceneSummaryAccumulator
         _storyScenes.Clear();
         _characters.Clear();
         SceneCount = 0;
+    }
+
+    /// <summary>
+    /// Installs a previously captured scene list and character set verbatim
+    /// (series-memory restore, M3): resets first, then reinstalls the exact stored
+    /// lines and names without re-running the sliding-window trimming, so a restored
+    /// accumulator matches the saved one scene-for-scene.
+    /// </summary>
+    public void RestoreFrom(IEnumerable<string> sceneLines, IEnumerable<string> characters)
+    {
+        ArgumentNullException.ThrowIfNull(sceneLines);
+        ArgumentNullException.ThrowIfNull(characters);
+
+        Reset();
+        foreach (var line in sceneLines)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+            _storyScenes.Add(line);
+        }
+
+        foreach (var name in characters)
+        {
+            if (!string.IsNullOrWhiteSpace(name))
+                _characters.Add(name.Trim());
+        }
+
+        SceneCount = _storyScenes.Count;
+        PreviousSceneSummary = _storyScenes.Count > 0
+            ? StripScenePrefix(_storyScenes[^1])
+            : null;
+    }
+
+    /// <summary>
+    /// Removes the <c>"Scene N: "</c> prefix produced by <see cref="Absorb"/> so a
+    /// restored <see cref="PreviousSceneSummary"/> matches the raw summary that was
+    /// originally absorbed.
+    /// </summary>
+    private static string StripScenePrefix(string line)
+    {
+        if (!line.StartsWith("Scene ", StringComparison.Ordinal))
+            return line;
+
+        var colon = line.IndexOf(':');
+        if (colon > "Scene ".Length &&
+            int.TryParse(line.AsSpan("Scene ".Length, colon - "Scene ".Length), out _))
+        {
+            return line[(colon + 1)..].TrimStart();
+        }
+
+        return line;
     }
 
     /// <summary>

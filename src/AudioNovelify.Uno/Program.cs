@@ -18,7 +18,32 @@ try
         "AudioNovelify",
         width: 1280,
         height: 840,
-        configure: _ => StudioTheme.InstallTheme());
+        configure: host =>
+        {
+            StudioTheme.InstallTheme();
+
+            // Default window mode: always start maximized (full screen). The app is a
+            // desktop studio tool meant to be used at full size; the user can still
+            // restore/resize manually, but every launch opens maximized.
+            try
+            {
+                if (host?.Window is Microsoft.UI.Xaml.Window window)
+                {
+                    window.Activate();
+                    if (window.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
+                    {
+                        presenter.Maximize();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // Never let a window-manager quirk break startup; worst case the
+                // window opens at its default size.
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Could not start maximized: {ex.Message}");
+            }
+        });
 }
 finally
 {

@@ -70,15 +70,33 @@ public static class AnnotationPromptBuilder
 
     /// <summary>
     /// Builds the user prompt for one section: optional rolling story state, optional
-    /// previous-scene summary, known characters, and the section text.
+    /// previous-scene summary, known characters, optional series context (M3), and the
+    /// section text.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="seriesContext"/> is folded into the same slots as the explicit
+    /// parameters: its <c>StorySoFar</c> and <c>KnownCharacters</c> act as defaults
+    /// (explicit non-empty values win), and its pronunciation dictionary is appended as
+    /// its own section so the model keeps names and pronunciation stable across volumes.
+    /// Null context (the default) keeps existing behavior byte-identical.
+    /// </remarks>
     public static string BuildUserPrompt(
         string sectionText,
         string? previousSceneSummary = null,
         string? storySoFar = null,
-        IReadOnlySet<string>? knownCharacters = null)
+        IReadOnlySet<string>? knownCharacters = null,
+        SeriesContext? seriesContext = null)
     {
         ArgumentNullException.ThrowIfNull(sectionText);
+
+        // Fold series context into the slot values: explicit non-empty arguments win,
+        // otherwise the series context supplies the default.
+        storySoFar = !string.IsNullOrWhiteSpace(storySoFar)
+            ? storySoFar
+            : seriesContext?.StorySoFar;
+        knownCharacters = knownCharacters is { Count: > 0 }
+            ? knownCharacters
+            : seriesContext?.KnownCharacters;
 
         var sb = new StringBuilder();
         sb.Append("Annotate the following scene as a JSON object.\n");
@@ -109,6 +127,15 @@ public static class AnnotationPromptBuilder
                 .OrderBy(n => n, StringComparer.Create(
                     System.Globalization.CultureInfo.InvariantCulture, true))));
             sb.Append('\n');
+        }
+
+        if (seriesContext?.Pronunciations is { Count: > 0 })
+        {
+            sb.Append("\nPRONUNCIATION DICTIONARY (stable pronunciation for these names):\n");
+            foreach (var entry in seriesContext.Pronunciations
+                .OrderBy(kv => kv.Key, StringComparer.Create(
+                    System.Globalization.CultureInfo.InvariantCulture, true)))
+                sb.Append($"{entry.Key}: {entry.Value}\n");
         }
 
         sb.Append("\nSCENE TEXT:\n");
