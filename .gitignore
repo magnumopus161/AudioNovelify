@@ -3,3 +3,5 @@
 .vs/
 *.user
 TestResults/
+__pycache__/
+*.pyc
