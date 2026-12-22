@@ -1,0 +1,19 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="3.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
+    <ProjectReference Include="..\AudioNovelify.SoundStage\AudioNovelify.SoundStage.csproj" />
+  </ItemGroup>
+
+</Project>

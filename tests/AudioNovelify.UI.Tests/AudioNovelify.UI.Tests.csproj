@@ -21,6 +21,9 @@
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\ChunkTakeKeys.cs" Link="Linked\ChunkTakeKeys.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\EpisodeCostPreflight.cs" Link="Linked\EpisodeCostPreflight.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\EpisodeRunner.cs" Link="Linked\EpisodeRunner.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\PlayerService.cs" Link="Linked\PlayerService.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\AudioSourcePlanner.cs" Link="Linked\AudioSourcePlanner.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\EditorTakeService.cs" Link="Linked\EditorTakeService.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AudioNovelify.UI\AudioNovelify.UI.csproj" />

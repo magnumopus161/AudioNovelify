@@ -1,0 +1,119 @@
+{
+  "generatedUtc": "2026-12-21T20:40:14.5477846Z",
+  "machine": "DESKTOP-TIJS8A2",
+  "os": "Microsoft Windows 10.0.26300",
+  "dotnet": ".NET 10.0.14",
+  "processorCount": 8,
+  "warmupIterations": 5,
+  "measuredIterations": 20,
+  "results": [
+    {
+      "Category": "Data",
+      "Name": "ProjectStore.ReplaceScript 1k rows",
+      "Target": "ProjectStore",
+      "Iterations": 5,
+      "OpsPerIteration": 1000,
+      "TotalMs": 1995.2853,
+      "WarmupTotalMs": 4016.4770000000003,
+      "Error": null,
+      "Extra": {
+        "rows": 1000
+      },
+      "TotalOps": 5000,
+      "MsPerOp": 0.39905706,
+      "MsPerIteration": 399.05706
+    },
+    {
+      "Category": "Data",
+      "Name": "ProjectStore.GetScriptRows 1k",
+      "Target": "ProjectStore",
+      "Iterations": 20,
+      "OpsPerIteration": 1000,
+      "TotalMs": 576.7072,
+      "WarmupTotalMs": 192.0767,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 20000,
+      "MsPerOp": 0.028835359999999997,
+      "MsPerIteration": 28.835359999999998
+    },
+    {
+      "Category": "Data",
+      "Name": "ProjectStore.ReplaceScript 10k rows",
+      "Target": "ProjectStore",
+      "Iterations": 3,
+      "OpsPerIteration": 10000,
+      "TotalMs": 21806.7709,
+      "WarmupTotalMs": 38613.799699999996,
+      "Error": null,
+      "Extra": {
+        "rows": 10000
+      },
+      "TotalOps": 30000,
+      "MsPerOp": 0.7268923633333333,
+      "MsPerIteration": 7268.923633333333
+    },
+    {
+      "Category": "Data",
+      "Name": "ProjectStore.GetScriptRows 10k",
+      "Target": "ProjectStore",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 7111.5713,
+      "WarmupTotalMs": 1615.6495,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 200000,
+      "MsPerOp": 0.0355578565,
+      "MsPerIteration": 355.57856499999997
+    },
+    {
+      "Category": "Data",
+      "Name": "JobStore.MarkGenerating 10k rows",
+      "Target": "JobStore",
+      "Iterations": 5,
+      "OpsPerIteration": 10000,
+      "TotalMs": 25897.494,
+      "WarmupTotalMs": 46754.7243,
+      "Error": null,
+      "Extra": {
+        "rows": 10000
+      },
+      "TotalOps": 50000,
+      "MsPerOp": 0.51794988,
+      "MsPerIteration": 5179.498799999999
+    },
+    {
+      "Category": "Data",
+      "Name": "JobStore.ResetStuckGenerating",
+      "Target": "JobStore",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 363.6521,
+      "WarmupTotalMs": 216.69400000000002,
+      "Error": null,
+      "Extra": {
+        "rows": 10000
+      },
+      "TotalOps": 200000,
+      "MsPerOp": 0.0018182605,
+      "MsPerIteration": 18.182605000000002
+    },
+    {
+      "Category": "Data",
+      "Name": "TakeStore.SaveTake x1000 (no-op dedupe)",
+      "Target": "TakeStore",
+      "Iterations": 1,
+      "OpsPerIteration": 1000,
+      "TotalMs": 5344.3569,
+      "WarmupTotalMs": 52272.82890000001,
+      "Error": null,
+      "Extra": {
+        "rows": 1000
+      },
+      "TotalOps": 1000,
+      "MsPerOp": 5.3443569,
+      "MsPerIteration": 5344.3569
+    }
+  ]
+}

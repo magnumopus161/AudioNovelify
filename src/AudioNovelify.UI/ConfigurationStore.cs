@@ -7,6 +7,9 @@ public sealed class ConfigurationStore
 {
     private readonly string _path;
 
+    /// <summary>Full path of the config file this store reads and writes.</summary>
+    public string ConfigPath => _path;
+
     public ConfigurationStore() : this(null)
     {
     }
@@ -189,6 +192,15 @@ public sealed class ConfigurationStore
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
+        // The set of top-level property names the snapshot serializes. Anything
+        // else in the file is an unknown field owned by a sibling/future version
+        // and must be carried forward instead of dropped.
+        var knownFields = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var name in typeof(ConfigurationSnapshot).GetProperties()
+                     .Select(p => p.Name)
+                     .Where(n => n != nameof(ConfigurationSnapshot.Extra)))
+            knownFields.Add(name);
+
         var snapshot = new ConfigurationSnapshot
         {
             LlmProvider = LlmProvider,
@@ -218,13 +230,58 @@ public sealed class ConfigurationStore
             ImageComfyUiCheckpoint = ImageComfyUiCheckpoint,
             ImageOutputDir = ImageOutputDir,
         };
+        CarryForwardExtraFields(snapshot, knownFields);
 
         var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
         return File.WriteAllTextAsync(_path, json);
     }
 
+    /// <summary>
+    /// Merges unknown/extra top-level JSON fields from the current on-disk file
+    /// into the snapshot before save, so fields written by other components or
+    /// future versions are preserved. Known properties from the snapshot win;
+    /// only unrecognized names are carried over from the previous file.
+    /// Best-effort: a failing merge never blocks the save.
+    /// </summary>
+    private void CarryForwardExtraFields(ConfigurationSnapshot snapshot, HashSet<string> knownFields)
+    {
+        try
+        {
+            if (!File.Exists(_path))
+                return;
+            var json = File.ReadAllText(_path);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return;
+
+            snapshot.Extra ??= new Dictionary<string, JsonElement>();
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                // Only carry forward fields the snapshot does NOT own. Carrying a
+                // known field back would resurrect stale legacy values (e.g. an
+                // old plaintext key) that this save just re-protected.
+                if (!knownFields.Contains(prop.Name))
+                    snapshot.Extra.TryAdd(prop.Name, prop.Value.Clone());
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Unknown-field preservation skipped for '{_path}': {ex.Message}");
+        }
+    }
+
     private sealed class ConfigurationSnapshot
     {
+        /// <summary>
+        /// Captures every top-level JSON property the store does not recognize
+        /// (JsonExtensionData), so unknown/extra fields written by other
+        /// components or future versions round-trip on save instead of being
+        /// silently dropped.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public Dictionary<string, JsonElement>? Extra { get; set; }
+
         public string? LlmProvider { get; set; }
         public string? LlmBaseUrl { get; set; }
         public string? LlmApiKey { get; set; }

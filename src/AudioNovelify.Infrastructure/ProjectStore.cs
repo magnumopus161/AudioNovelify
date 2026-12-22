@@ -319,6 +319,19 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 added.Add(row);
             }
 
+            // Ensure speakers exist as characters (add-only; existing settings untouched).
+            var existingNames = await db.Characters
+                .Where(c => c.ProjectId == projectId)
+                .Select(c => c.Name)
+                .ToListAsync(ct);
+            var seen = new HashSet<string>(existingNames, StringComparer.OrdinalIgnoreCase);
+            foreach (var c in chunks)
+            {
+                var speaker = string.IsNullOrWhiteSpace(c.Speaker) ? "NARRATOR" : c.Speaker.Trim();
+                if (seen.Add(speaker))
+                    db.Characters.Add(new CharacterRow { ProjectId = projectId, Name = speaker });
+            }
+
             var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct);
             if (project is not null)
                 project.UpdatedAtUtc = DateTime.UtcNow;

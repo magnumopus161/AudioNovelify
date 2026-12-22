@@ -1,0 +1,23 @@
+<Project Sdk="Uno.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-desktop</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Reactor UI layer for the power-user command palette. Separate project so
+         the AudioNovelify.Uno app and files owned by sibling threads stay
+         untouched. The palette UI is fully self-contained (its own theme refs +
+         factories); StudioUI/StudioTheme are NOT linked because they depend on
+         app-assembly types (AppServices graph). Wiring steps:
+         integration-notes.md. -->
+    <RootNamespace>AudioNovelify.Uno.PowerUser.UI</RootNamespace>
+    <UnoFeatures>
+      Reactor;
+    </UnoFeatures>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AudioNovelify.Uno.PowerUser\AudioNovelify.Uno.PowerUser.csproj" />
+  </ItemGroup>
+
+</Project>

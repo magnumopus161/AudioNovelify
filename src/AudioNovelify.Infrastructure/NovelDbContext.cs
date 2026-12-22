@@ -86,6 +86,18 @@ public sealed class ScriptRow
     /// </summary>
     public int? ChapterIndex { get; set; }
 
+    /// <summary>
+    /// BCP-47 language tag of this row's text (M3 i18n). Null means the project's default
+    /// language; set by the translation stage when a chunk's language differs from the default.
+    /// </summary>
+    public string? Lang { get; set; }
+
+    /// <summary>
+    /// Id of the source row this row was translated from (M3 i18n). Null for original
+    /// (non-translated) rows.
+    /// </summary>
+    public int? TranslationOf { get; set; }
+
     public ProjectRow? Project { get; set; }
 }
 
@@ -205,6 +217,7 @@ public sealed class NovelDbContext : DbContext
         {
             e.ToTable("scripts");
             e.HasIndex(s => s.ProjectId);
+            e.HasIndex(s => s.TranslationOf);
             e.HasOne(s => s.Project)
                 .WithMany(p => p.ScriptRows)
                 .HasForeignKey(s => s.ProjectId)

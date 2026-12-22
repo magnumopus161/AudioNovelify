@@ -49,6 +49,15 @@ public sealed record AnnotationRunResult(
 public sealed record AnnotationProgress(int Done, int Total);
 
 /// <summary>
+/// Result of one annotation run plus the final sliding-window state: callers that
+/// persist series memory (M3) or continue an existing accumulator can reuse the
+/// exact state instead of re-deriving it from the chunks.
+/// </summary>
+public sealed record AnnotationRunState(
+    AnnotationRunResult Result,
+    SceneSummaryAccumulator Accumulator);
+
+/// <summary>
 /// Per-section annotation flow (replaces whole-book single-shot prompting):
 /// NovelSectionSplitter -> deterministic parser (M1 attribution-first) ->
 /// one LlmGateway.CompleteAsync per section carrying only the needs-llm subset
@@ -131,7 +140,8 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
     /// per-section parse failures (only cancellation and transport errors escape).
     /// When <paramref name="useFullLlm"/> is true, the legacy full-section LLM
     /// annotation runs instead of the deterministic-first path (config fallback,
-    /// <c>UseFullLlmAnnotation</c>).
+    /// <c>UseFullLlmAnnotation</c>). The final accumulator is exposed through the
+    /// <see cref="AnnotationRunState.Accumulator"/> overload for series memory.
     /// </summary>
     public async Task<AnnotationRunResult> AnnotateAsync(
         string bookText,
@@ -141,11 +151,42 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         bool useFullLlm,
         CancellationToken ct = default)
     {
+        var state = await AnnotateCoreAsync(
+            bookText, systemPrompt, customPromptPreamble, onProgress, useFullLlm, null, ct);
+        return state.Result;
+    }
+
+    /// <summary>
+    /// Runs the per-section flow, additionally returning the final sliding-window
+    /// accumulator. When <paramref name="seedAccumulator"/> is non-null it is used
+    /// as the starting state (series memory, M3): a volume bound to a series can
+    /// continue exactly where the saved volumes left off instead of annotating
+    /// cold. The existing overloads delegate here with a fresh accumulator.
+    /// </summary>
+    public async Task<AnnotationRunState> AnnotateAsync(
+        string bookText,
+        string systemPrompt,
+        string? customPromptPreamble,
+        Action<AnnotationProgress>? onProgress,
+        bool useFullLlm,
+        SceneSummaryAccumulator? seedAccumulator,
+        CancellationToken ct = default) =>
+        await AnnotateCoreAsync(bookText, systemPrompt, customPromptPreamble, onProgress, useFullLlm, seedAccumulator, ct);
+
+    private async Task<AnnotationRunState> AnnotateCoreAsync(
+        string bookText,
+        string systemPrompt,
+        string? customPromptPreamble,
+        Action<AnnotationProgress>? onProgress,
+        bool useFullLlm,
+        SceneSummaryAccumulator? seedAccumulator,
+        CancellationToken ct)
+    {
         if (string.IsNullOrWhiteSpace(bookText))
             throw new ArgumentException("Book text is required.", nameof(bookText));
 
         var sections = NovelSectionSplitter.Split(bookText);
-        var acc = new SceneSummaryAccumulator();
+        var acc = seedAccumulator ?? new SceneSummaryAccumulator();
         var chunks = new List<ScriptChunk>();
         var cues = new List<SceneCueRecord>();
         var failedSections = 0;
@@ -210,10 +251,11 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
             }
         }
 
-        return new AnnotationRunResult(chunks, cues, sections.Count, failedSections, false)
+        var result = new AnnotationRunResult(chunks, cues, sections.Count, failedSections, false)
         {
             Stats = new AnnotationAttributionStats(deterministicLines, escalatedLines, llmCalls),
         };
+        return new AnnotationRunState(result, acc);
     }
 
     /// <summary>

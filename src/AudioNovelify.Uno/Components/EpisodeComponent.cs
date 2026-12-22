@@ -59,21 +59,18 @@ public sealed class EpisodeComponent : Component
 
         var ledger = new CostLedger(System.IO.Path.Combine(services.DataDir, "cost-ledger.jsonl"));
 
-        // --- Cost preflight: estimate from the current project state + config ---
-        EpisodePreflightResult BuildPreflight()
-        {
-            var inputs = BuildCostInputs(services, project);
-            var estimate = EpisodeCostPreflight.Estimate(inputs);
-            var preflight = new EpisodeCostPreflight(new CostLedgerAdapter(ledger));
-            return preflight.CheckAsync(estimate, DefaultMonthlyCapUsd, CancellationToken.None)
-                .GetAwaiter().GetResult();
-        }
+        Task ShowCostPreviewAsync() => ShowCostPreviewCoreAsync();
 
-        Task ShowCostPreviewAsync()
+        // Fully async: the old path blocked the UI thread on a sync-over-async
+        // DB read (all script rows) plus the ledger check for every preview.
+        async Task ShowCostPreviewCoreAsync()
         {
             try
             {
-                var result = BuildPreflight();
+                var inputs = await BuildCostInputsAsync(services, project);
+                var estimate = EpisodeCostPreflight.Estimate(inputs);
+                var preflight = new EpisodeCostPreflight(new CostLedgerAdapter(ledger));
+                var result = await preflight.CheckAsync(estimate, DefaultMonthlyCapUsd, CancellationToken.None);
                 setCapText($"Monthly cap ${result.MonthlyCapUsd:F2} · spent this month ${result.MonthToDateSpendUsd:F2}");
                 setConfirmEstimate(result);
             }
@@ -82,7 +79,6 @@ public sealed class EpisodeComponent : Component
                 services.LogError($"Episode preflight failed [project={project.Id}]: {ex.Message}");
                 setStatus($"Cost preview failed: {ex.Message}");
             }
-            return Task.CompletedTask;
         }
 
         // --- Run / cancel ---
@@ -302,10 +298,19 @@ public sealed class EpisodeComponent : Component
 
     // ---- Helpers ------------------------------------------------------------------
 
-    private static EpisodeCostEstimateInputs BuildCostInputs(AppServices services, ProjectRow project)
+    private static EpisodeCostEstimateInputs BuildCostInputs(AppServices services, ProjectRow project) =>
+        // Sync wrapper for the runner's background costInputsResolver (called
+        // off the UI thread); the UI path uses BuildCostInputsAsync.
+        BuildCostInputsAsync(services, project).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Async cost-input build: the script-row fetch is awaited instead of
+    /// blocking the calling (UI) thread.
+    /// </summary>
+    private static async Task<EpisodeCostEstimateInputs> BuildCostInputsAsync(AppServices services, ProjectRow project)
     {
         // TTS characters: pending chunk texts (done rows cost nothing again).
-        var rows = services.Projects.GetScriptRowsAsync(project.Id).GetAwaiter().GetResult();
+        var rows = await services.Projects.GetScriptRowsAsync(project.Id);
         var ttsChars = rows.Where(r => r.Status != "done").Sum(r => r.Text?.Length ?? 0);
 
         // LLM sections: the source text split the same way the annotator splits it.

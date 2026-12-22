@@ -1,5 +1,7 @@
 using AudioNovelify.Core;
+using AudioNovelify.Distribution;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.Infrastructure.Qa;
 using AudioNovelify.SoundStage;
 using AudioNovelify.UI;
 using AudioNovelify.Uno.Services;
@@ -13,6 +15,61 @@ namespace AudioNovelify.Uno.Components;
 
 public sealed class ResultComponent : Component
 {
+    /// <summary>
+    /// Adapts the shared VisualExport FfmpegRunner (throws on non-zero exit)
+    /// to the Distribution IFfmpegProcessRunner contract (returns exit codes)
+    /// so PodcastProfile records failures as step results in the manifest
+    /// instead of throwing them out of the orchestrator.
+    /// </summary>
+    private sealed class DistributionFfmpegRunner(AudioNovelify.VisualExport.FfmpegRunner inner) : IFfmpegProcessRunner
+    {
+        public async Task<AudioNovelify.Distribution.FfmpegRunResult> RunAsync(IReadOnlyList<string> argv, CancellationToken ct = default)
+        {
+            try
+            {
+                var result = await inner.RunAsync(argv, cancellationToken: ct);
+                return new AudioNovelify.Distribution.FfmpegRunResult(result.ExitCode, result.StdOut, result.StdErr);
+            }
+            catch (AudioNovelify.VisualExport.FfmpegProcessException ex)
+            {
+                return new AudioNovelify.Distribution.FfmpegRunResult(ex.ExitCode, string.Empty, ex.StderrTail);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes (or preserves) the episode metadata sidecar the PodcastProfile
+    /// requires next to the source wav: "{source}.meta.json". An existing
+    /// sidecar is never overwritten (user edits survive re-publish); a missing
+    /// one is created from the project name with episode 1.
+    /// </summary>
+    internal static string EnsureEpisodeMetadata(
+        string sourceWavPath,
+        string seriesName,
+        string title,
+        string description)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceWavPath);
+        var metaPath = sourceWavPath + ".meta.json";
+        if (File.Exists(metaPath))
+            return metaPath;
+
+        var meta = new EpisodeMetadataFile
+        {
+            Series = string.IsNullOrWhiteSpace(seriesName) ? "AudioNovelify" : seriesName.Trim(),
+            EpisodeNumber = 1,
+            Title = string.IsNullOrWhiteSpace(title) ? seriesName : title.Trim(),
+            Description = description,
+            PublishedUtc = DateTimeOffset.UtcNow,
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(meta, new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+        });
+        File.WriteAllText(metaPath, json);
+        return metaPath;
+    }
+
     private static async Task<List<(ScriptRow Row, string Wav)>> LoadOrderedWavsAsync(
         AudioNovelify.Uno.Services.AppServices services,
         int projectId)
@@ -96,6 +153,21 @@ public sealed class ResultComponent : Component
         var (renderedCount, setRenderedCount) = UseState(0);
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
+        // Take history (M1): per-chunk QA verdicts from the completed-render pass.
+        // Keyed by chunk id; flagged chunks get a badge so a bad take is visible
+        // before anyone spends time on mix/export.
+        var (qaByChunk, setQaByChunk) = UseState(new Dictionary<int, QaVerdict>());
+
+        // Resolve the project's audio sources: the ACTIVE take's wav when the take
+        // store has one recorded (an A/B switch changes what mix/export consume),
+        // else the raw chunk render. Used by mix, merge, video and SRT below.
+        async Task<List<(ScriptRow Row, string Wav)>> LoadSourcesAsync()
+        {
+            var rows = (await services.Projects.GetScriptRowsAsync(project.Id)).ToList();
+            var resolved = await AudioSourcePlanner.ResolveAsync(
+                rows, services.ProjectWavDir(project.Id), services.Takes.ResolveActiveWavPathAsync);
+            return resolved.Rows.ToList();
+        }
 
         UseEffect(() =>
         {
@@ -104,7 +176,7 @@ public sealed class ResultComponent : Component
             {
                 try
                 {
-                    var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                    var pairs = await LoadSourcesAsync();
                     if (!disposed)
                         setRenderedCount(pairs.Count);
                 }
@@ -115,13 +187,44 @@ public sealed class ResultComponent : Component
                 }
             }
             _ = LoadCountAsync();
-            return () => disposed = true;
+
+            // QA (M1): surface flagged chunks from the completed-render QA pass as
+            // they arrive, and load the persisted report so previously flagged
+            // chunks stay badged across screen visits.
+            void OnQa(int chunkId, QaVerdict? verdict)
+            {
+                if (disposed || verdict is null || verdict.Status == QaStatus.Ok)
+                    return;
+                var copy = new Dictionary<int, QaVerdict>(qaByChunk);
+                copy[chunkId] = verdict;
+                setQaByChunk(copy);
+            }
+            services.Takes.TakeQaCompleted += OnQa;
+            try
+            {
+                var report = new QaReportStore(services.DataDir).Load();
+                var flagged = report
+                    .Where(e => e.Verdict.Status != QaStatus.Ok)
+                    .ToDictionary(e => e.ChunkId, e => e.Verdict);
+                if (flagged.Count > 0 && !disposed)
+                    setQaByChunk(flagged);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"QA report load failed: {ex.Message}");
+            }
+
+            return () =>
+            {
+                disposed = true;
+                services.Takes.TakeQaCompleted -= OnQa;
+            };
         }, [project.Id]);
 
         Task RefreshAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Refreshing...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 setStatus($"Refreshed: {pairs.Count} chunk(s) rendered.");
             }, "Refresh failed");
@@ -136,7 +239,7 @@ public sealed class ResultComponent : Component
         Task MixAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Mixing with BGM...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 if (pairs.Count == 0)
                 {
@@ -159,7 +262,7 @@ public sealed class ResultComponent : Component
         Task ExportVideoAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting video (MP4)...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 if (pairs.Count == 0)
                 {
@@ -224,7 +327,7 @@ public sealed class ResultComponent : Component
         Task MergeAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Merging audio...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 if (pairs.Count == 0)
                 {
@@ -245,7 +348,7 @@ public sealed class ResultComponent : Component
         Task ExportSrtAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting subtitles (SRT)...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 if (pairs.Count == 0)
                 {
@@ -270,7 +373,7 @@ public sealed class ResultComponent : Component
         Task ExportM4bAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting M4B...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 if (pairs.Count == 0)
                 {
@@ -295,7 +398,7 @@ public sealed class ResultComponent : Component
         Task ExportAudacityAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Exporting Audacity package...", async () =>
             {
-                var pairs = await LoadOrderedWavsAsync(services, project.Id);
+                var pairs = await LoadSourcesAsync();
                 setRenderedCount(pairs.Count);
                 if (pairs.Count == 0)
                 {
@@ -312,19 +415,118 @@ public sealed class ResultComponent : Component
                 setStatus($"Exported {outPath}.");
             }, "Audacity export failed");
 
+        Task PublishPackAsync() =>
+            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Publishing podcast pack...", async () =>
+            {
+                // Prefer the mixed wav (BGM included); else the plain merge.
+                var mixedWav = Path.Combine(exportsDir, $"{safeName}_mixed.wav");
+                var mergedWav = Path.Combine(exportsDir, $"{safeName}.wav");
+                var sourceWav = File.Exists(mixedWav) ? mixedWav : File.Exists(mergedWav) ? mergedWav : null;
+                if (sourceWav is null)
+                {
+                    setStatus("Run Merge All first (a merged or mixed wav is required for the pack).");
+                    return;
+                }
+
+                services.EnsureProjectDirs(project.Id);
+
+                // Episode metadata sidecar (required by PodcastProfile). Existing
+                // sidecars are preserved so user edits survive re-publish.
+                EnsureEpisodeMetadata(
+                    sourceWav, project.Name, project.Name,
+                    project.Description);
+
+                // Cover art: the first scene image in the project's images folder,
+                // else the configured scene-images folder's placeholder; null lets
+                // PodcastProfile fall back to a solid-color cover.
+                var imagesDir = Path.Combine(
+                    StoragePaths.ProjectRootDir(services.ProjectsDir, project.Id), "images");
+                string? sceneImage = null;
+                if (Directory.Exists(imagesDir))
+                {
+                    sceneImage = Directory.EnumerateFiles(imagesDir)
+                        .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                            || f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                            || f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                            || f.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(f => f)
+                        .FirstOrDefault();
+                }
+                if (sceneImage is null && Directory.Exists(services.SceneImagesDir))
+                {
+                    var placeholder = Path.Combine(services.SceneImagesDir, "placeholder.png");
+                    if (File.Exists(placeholder))
+                        sceneImage = placeholder;
+                }
+
+                var packDir = Path.Combine(exportsDir, "podcast");
+                var runner = new DistributionFfmpegRunner(services.Ffmpeg);
+                var profile = new PodcastProfile(
+                    runner,
+                    feedUrl: "https://example.com/placeholder-feed", // v1: replace when a feed host is configured
+                    channelDescription: $"{project.Name} — an AudioNovelify production",
+                    sceneImagePath: sceneImage);
+                var context = new ExportContext(sourceWav, packDir);
+
+                // Background job (same pattern as video export): ffmpeg can take
+                // minutes; status updates on completion, failures surface via
+                // the manifest's failed step.
+                var cts = new CancellationTokenSource();
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var result = await new PublishPackOrchestrator().RunAsync(profile, context, cts.Token);
+                        var manifestPath = Path.Combine(packDir, "manifest.json");
+                        if (result.Succeeded)
+                        {
+                            setStatus($"Podcast pack published: {manifestPath}");
+                        }
+                        else
+                        {
+                            var failed = result.Manifest.Steps.FirstOrDefault(s => !s.Ok);
+                            services.LogError($"Podcast pack failed [project={project.Id}]: step {failed?.StepId}: {failed?.Error}");
+                            setStatus($"Podcast pack failed at '{failed?.StepId ?? "?"}': {failed?.Error ?? "unknown"}. See {manifestPath}.");
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        setStatus("Podcast pack canceled.");
+                    }
+                    catch (Exception ex)
+                    {
+                        services.LogError($"Podcast pack failed [project={project.Id}]: {ex}");
+                        setStatus($"Podcast pack failed: {ex.Message}");
+                    }
+                });
+                setStatus("Podcast pack running in background — this screen will update when the orchestrator finishes.");
+            }, "Publish pack failed");
+
         var actions = HStack(8,
             isBusy ? ProgressIndeterminate().Width(100) : Empty(),
             Button("Refresh", () => _ = RefreshAsync()).SecondaryButton().IsEnabled(!isBusy),
             Button("Merge All", () => _ = MergeAsync()).PrimaryButton().IsEnabled(!isBusy),
             Button("Mix with BGM", () => _ = MixAsync()).SecondaryButton().IsEnabled(!isBusy),
             Button("Export subtitles (SRT)", () => _ = ExportSrtAsync()).SecondaryButton().IsEnabled(!isBusy),
-            Button("Export video (MP4)", () => _ = ExportVideoAsync()).SecondaryButton().IsEnabled(!isBusy));
+            Button("Export video (MP4)", () => _ = ExportVideoAsync()).SecondaryButton().IsEnabled(!isBusy),
+            Button("Open player", () => projectCtx.NavigateTo("player")).SecondaryButton(),
+            Button("Publish pack", () => _ = PublishPackAsync()).PrimaryButton().IsEnabled(!isBusy));
+
+        var qaFlagText = qaByChunk.Count > 0
+            ? "QA flags: " + string.Join(", ", qaByChunk.OrderBy(kv => kv.Key)
+                .Select(kv => "chunk " + kv.Key + " (" + string.Join(", ", kv.Value.Flags) + ")"))
+            : null;
 
         var summaryPanel = StudioUI.Panel(StudioUI.Columns(12,
             (GridSize.Star(1), VStack(4,
                 StudioUI.SectionTitle("Rendered Output Summary"),
-                StudioUI.MicroText($"Exports directory: {exportsDir}"))),
-            (GridSize.Auto, StudioUI.Badge($"{renderedCount} chunks ready", renderedCount > 0 ? BadgeTone.Success : BadgeTone.Neutral))));
+                StudioUI.MicroText($"Exports directory: {exportsDir}"),
+                qaFlagText is not null ? StudioUI.MicroText(qaFlagText) : Empty())),
+            (GridSize.Auto, VStack(4,
+                StudioUI.Badge($"{renderedCount} chunks ready", renderedCount > 0 ? BadgeTone.Success : BadgeTone.Neutral),
+                qaByChunk.Count > 0
+                    ? StudioUI.Badge($"{qaByChunk.Count} QA flag(s)", BadgeTone.Warning)
+                    : Empty()))));
 
         Element ExportCard(string title, string stepLabel, BadgeTone badgeTone, string description, Element actionBtn) =>
             StudioUI.Panel(StudioUI.Rows(10,
@@ -370,7 +572,13 @@ public sealed class ResultComponent : Component
                 "Step 3",
                 BadgeTone.Neutral,
                 "Slideshow MP4 from scene images and the mixed (or merged) narration. Runs ffmpeg in the background; set the image folder and ffmpeg path in Setup.",
-                Button("Export video (MP4)", () => _ = ExportVideoAsync()).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))));
+                Button("Export video (MP4)", () => _ = ExportVideoAsync()).SecondaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))),
+            (GridSize.Star(1), ExportCard(
+                "Podcast Pack",
+                "Step 4",
+                BadgeTone.Accent,
+                "Two-pass loudnorm MP3 (-16 LUFS) with ID3 tags, cover art from the scene images, show notes, a static RSS feed, and a manifest. Runs in the background; the pack lands in the exports folder's podcast subfolder.",
+                Button("Publish pack", () => _ = PublishPackAsync()).PrimaryButton().HAlign(HorizontalAlignment.Stretch).IsEnabled(!isBusy))));
 
         return StudioUI.ProjectWorkspacePage(
             projectCtx,

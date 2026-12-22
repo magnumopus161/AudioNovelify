@@ -1,0 +1,113 @@
+{
+  "generatedUtc": "2026-12-21T19:58:54.5485597Z",
+  "machine": "DESKTOP-TIJS8A2",
+  "os": "Microsoft Windows 10.0.26300",
+  "dotnet": ".NET 10.0.14",
+  "processorCount": 8,
+  "warmupIterations": 5,
+  "measuredIterations": 20,
+  "results": [
+    {
+      "Category": "Annotation",
+      "Name": "NovelSectionSplitter.Split 100k-char VI novel",
+      "Target": "NovelSectionSplitter",
+      "Iterations": 20,
+      "OpsPerIteration": 1,
+      "TotalMs": 381.2325,
+      "WarmupTotalMs": 560.889,
+      "Error": null,
+      "Extra": {
+        "chars": 99904
+      },
+      "TotalOps": 20,
+      "MsPerOp": 19.061625,
+      "MsPerIteration": 19.061625
+    },
+    {
+      "Category": "Annotation",
+      "Name": "PunctuationPauser.Analyze x10k lines",
+      "Target": "PunctuationPauser",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 1455.0303,
+      "WarmupTotalMs": 538.5842,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 200000,
+      "MsPerOp": 0.007275151499999999,
+      "MsPerIteration": 72.751515
+    },
+    {
+      "Category": "Annotation",
+      "Name": "PunctuationPauser.ComputePauseAfterMs x10k",
+      "Target": "PunctuationPauser",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 2638.0411,
+      "WarmupTotalMs": 792.9074999999999,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 200000,
+      "MsPerOp": 0.0131902055,
+      "MsPerIteration": 131.902055
+    },
+    {
+      "Category": "Annotation",
+      "Name": "LineTyper.Parse x10k lines",
+      "Target": "LineTyper",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 6766.8365,
+      "WarmupTotalMs": 3420.905,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 200000,
+      "MsPerOp": 0.033834182500000004,
+      "MsPerIteration": 338.34182500000003
+    },
+    {
+      "Category": "Annotation",
+      "Name": "LineTyper.Parse 100k-char document",
+      "Target": "LineTyper",
+      "Iterations": 5,
+      "OpsPerIteration": 1,
+      "TotalMs": 708.6637,
+      "WarmupTotalMs": 1216.8069,
+      "Error": null,
+      "Extra": {
+        "chars": 99904
+      },
+      "TotalOps": 5,
+      "MsPerOp": 141.73273999999998,
+      "MsPerIteration": 141.73273999999998
+    },
+    {
+      "Category": "Annotation",
+      "Name": "EmotionProsodyMapper.Map x10k",
+      "Target": "EmotionProsodyMapper",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 1068.9766,
+      "WarmupTotalMs": 488.06390000000005,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 200000,
+      "MsPerOp": 0.005344883,
+      "MsPerIteration": 53.44883
+    },
+    {
+      "Category": "Annotation",
+      "Name": "EmotionProsodyMapper.Map (ElevenLabs) x10k",
+      "Target": "EmotionProsodyMapper",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 674.0658,
+      "WarmupTotalMs": 132.7501,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 200000,
+      "MsPerOp": 0.003370329,
+      "MsPerIteration": 33.703289999999996
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "generatedUtc": "2026-12-21T20:01:47.7512830Z",
+  "machine": "DESKTOP-TIJS8A2",
+  "os": "Microsoft Windows 10.0.26300",
+  "dotnet": ".NET 10.0.14",
+  "processorCount": 8,
+  "warmupIterations": 5,
+  "measuredIterations": 20,
+  "results": [
+    {
+      "Category": "Audio",
+      "Name": "AudioMerger.CombineWithPauses 100x5s",
+      "Target": "AudioMerger",
+      "Iterations": 5,
+      "OpsPerIteration": 100,
+      "TotalMs": 1340.5229,
+      "WarmupTotalMs": 1848.2336,
+      "Error": null,
+      "Extra": {
+        "outputBytes": 26119244
+      },
+      "TotalOps": 500,
+      "MsPerOp": 2.6810457999999997,
+      "MsPerIteration": 268.10458
+    },
+    {
+      "Category": "Audio",
+      "Name": "AudioMixer.Mix 100 chunks \u002B ducking",
+      "Target": "AudioMixer",
+      "Iterations": 3,
+      "OpsPerIteration": 100,
+      "TotalMs": 40560.7993,
+      "WarmupTotalMs": 75582.0543,
+      "Error": null,
+      "Extra": {
+        "outputBytes": 92742344,
+        "durationSec": 525
+      },
+      "TotalOps": 300,
+      "MsPerOp": 135.20266433333333,
+      "MsPerIteration": 13520.266433333332
+    },
+    {
+      "Category": "Audio",
+      "Name": "DuckingEnvelope.Compute (pure)",
+      "Target": "DuckingEnvelope",
+      "Iterations": 20,
+      "OpsPerIteration": 1,
+      "TotalMs": 4421.1859,
+      "WarmupTotalMs": 758.8694,
+      "Error": null,
+      "Extra": {
+        "samples": 1721763
+      },
+      "TotalOps": 20,
+      "MsPerOp": 221.05929500000002,
+      "MsPerIteration": 221.05929500000002
+    },
+    {
+      "Category": "Audio",
+      "Name": "ChunkQaService.Inspect x100 wavs",
+      "Target": "ChunkQaService",
+      "Iterations": 5,
+      "OpsPerIteration": 100,
+      "TotalMs": 12127.492,
+      "WarmupTotalMs": 8507.9278,
+      "Error": null,
+      "Extra": {},
+      "TotalOps": 500,
+      "MsPerOp": 24.254984,
+      "MsPerIteration": 2425.4984
+    },
+    {
+      "Category": "Audio",
+      "Name": "SrtWriter.FromChunks 10k cues",
+      "Target": "SrtWriter",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 2745.3113,
+      "WarmupTotalMs": 884.3105,
+      "Error": null,
+      "Extra": {
+        "cues": 10000
+      },
+      "TotalOps": 200000,
+      "MsPerOp": 0.013726556499999999,
+      "MsPerIteration": 137.26556499999998
+    },
+    {
+      "Category": "Audio",
+      "Name": "SrtWriter.ToUtf8Bytes 10k cues",
+      "Target": "SrtWriter",
+      "Iterations": 20,
+      "OpsPerIteration": 10000,
+      "TotalMs": 5097.7294,
+      "WarmupTotalMs": 1152.4865000000002,
+      "Error": null,
+      "Extra": {
+        "cues": 10000
+      },
+      "TotalOps": 200000,
+      "MsPerOp": 0.025488647,
+      "MsPerIteration": 254.88647
+    }
+  ]
+}

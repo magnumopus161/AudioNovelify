@@ -3,6 +3,7 @@ using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.Infrastructure.Takes;
 using AudioNovelify.UI.ViewModels;
+using AudioNovelify.Uno.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
@@ -33,6 +34,11 @@ public sealed class EditorComponent : Component
         var (takesByChunk, setTakesByChunk) = UseState(new Dictionary<int, IReadOnlyList<TakeRow>>());
         // Chunk ids currently re-rendering (button disabled + "rendering" badge).
         var (rerenderingIds, setRerenderingIds) = UseState(new HashSet<int>());
+        // Latest loaded rows/characters, so the takes load can batch instead of the
+        // old per-row ResolveKeyAsync (2 DB queries x N rows per reload; with 500
+        // chunks that is 1000 queries on EVERY refresh).
+        var rowsRef = UseRef(new List<ScriptRow>());
+        var charactersRef = UseRef(new List<CharacterRow>());
 
         // The render options the editor uses for this project; shared by the queue
         // path and the take-key derivation so both compute identical content hashes.
@@ -46,28 +52,40 @@ public sealed class EditorComponent : Component
             var loadedRows = await services.Projects.GetScriptRowsAsync(project.Id, ct);
             var loadedChars = await services.Projects.GetCharactersAsync(project.Id, ct);
             rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
-            setRows(loadedRows.ToList());
-            setCharacters(loadedChars.ToList());
-            await LoadTakesAsync(loadedRows.ToList(), ct);
+            rowsRef.Current = loadedRows.ToList();
+            charactersRef.Current = loadedChars.ToList();
+            setRows(rowsRef.Current);
+            setCharacters(charactersRef.Current);
+            await LoadTakesAsync(rowsRef.Current, ct);
         }
 
+        // Batched takes load: ONE query for the project's characters (replacing the
+        // per-row ResolveKeyAsync character lookup), then the same key derivation
+        // ChunkTakeKeys.ForRow uses on the render-completion save path, and one
+        // takes query per row. No per-row row/profile queries.
         async Task LoadTakesAsync(List<ScriptRow> targetRows, CancellationToken ct = default)
         {
             try
             {
+                var profiles = charactersRef.Current
+                    .Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))
+                    .ToList();
+                var fallback = string.IsNullOrWhiteSpace(services.Config.Voice) ? "coral" : services.Config.Voice;
+                var resolver = new CharacterVoiceResolverInstance(profiles, fallback);
+                var options = BuildRenderOptions();
+
                 var map = new Dictionary<int, IReadOnlyList<TakeRow>>();
                 foreach (var r in targetRows)
                 {
-                    var (_, key) = await services.Takes.ResolveKeyAsync(r.Id, ct);
-                    if (key is null)
-                        continue;
+                    var resolved = resolver.Resolve(r.Speaker);
+                    var key = ChunkTakeKeys.ForRow(
+                        r, options, new CharacterVoiceProfile(resolved.EffectiveSpeaker, resolved.Voice, "", resolved.ReferenceWavPath));
                     var takes = await services.Takes.GetTakesForHashAsync(key.ChunkHash, ct);
                     if (takes.Count > 0)
                         map[r.Id] = takes;
                 }
 
-                if (map.Count > 0)
-                    setTakesByChunk(map);
+                setTakesByChunk(map);
             }
             catch (Exception ex)
             {
@@ -88,9 +106,11 @@ public sealed class EditorComponent : Component
                     if (disposed)
                         return;
                     rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
-                    setRows(loadedRows.ToList());
-                    setCharacters(loadedChars.ToList());
-                    await LoadTakesAsync(loadedRows.ToList());
+                    rowsRef.Current = loadedRows.ToList();
+                    charactersRef.Current = loadedChars.ToList();
+                    setRows(rowsRef.Current);
+                    setCharacters(charactersRef.Current);
+                    await LoadTakesAsync(rowsRef.Current);
                 }
                 catch (Exception ex)
                 {
@@ -152,8 +172,9 @@ public sealed class EditorComponent : Component
                     if (disposed)
                         return;
                     rowIdsRef.Current = loadedRows.Select(r => r.Id).ToHashSet();
-                    setRows(loadedRows.ToList());
-                    await LoadTakesAsync(loadedRows.ToList());
+                    rowsRef.Current = loadedRows.ToList();
+                    setRows(rowsRef.Current);
+                    await LoadTakesAsync(rowsRef.Current);
                     projectCtx.RefreshProjects();
                 }
                 catch (Exception ex)

@@ -3,6 +3,7 @@ using AudioNovelify.CostStudio;
 using AudioNovelify.Gateway;
 using AudioNovelify.ImageStudio;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.Infrastructure.Series;
 using AudioNovelify.SoundStage;
 using AudioNovelify.UI;
 using AudioNovelify.VisualExport;
@@ -359,15 +360,24 @@ public sealed class EpisodeRunner
             if (string.IsNullOrWhiteSpace(project.SourceText))
                 throw new InvalidOperationException("Project has no source text to annotate.");
 
+            // Series memory (M3): a project bound to a series continues the saved
+            // accumulator + cast of the previous volumes instead of annotating cold.
+            // Seeding is add-only for cast rows and null when unbound/unstored, so
+            // standalone projects take the identical fresh-accumulator path.
+            var memory = new SeriesMemoryStore(_dbFactory);
+            var seed = await memory.SeedAnnotationAsync(context.ProjectId, ct);
+
             var runner = new SectionAnnotationRunner(_llm);
             var preamble = _config.AnnotatePromptPath;
-            var result = await runner.AnnotateAsync(
+            var state = await runner.AnnotateAsync(
                 project.SourceText,
                 AnnotationPromptBuilder.DefaultSystemPrompt,
                 string.IsNullOrWhiteSpace(preamble) ? null : preamble,
                 onProgress: null,
                 useFullLlm: _config.UseFullLlmAnnotation,
+                seedAccumulator: seed,
                 ct: _ct);
+            var result = state.Result;
 
             if (result.Chunks.Count == 0)
                 throw new InvalidOperationException("Annotation produced no chunks.");
@@ -376,6 +386,22 @@ public sealed class EpisodeRunner
 
             var projectRoot = StoragePaths.ProjectRootDir(_projectsDir, context.ProjectId);
             await new SceneCueStore().SaveAsync(projectRoot, result.Cues, _ct);
+
+            // Save the extended memory back so the NEXT volume seeds from this one.
+            // Failure here must never fail the episode: the annotation itself is done.
+            if (seed is not null && project.SeriesId is int seriesId)
+            {
+                try
+                {
+                    await memory.SaveMemoryAsync(seriesId, context.ProjectId, state.Accumulator, _ct);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                    or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        $"Episode annotate: series memory save failed for series {seriesId}: {ex.Message}");
+                }
+            }
 
             return PipelineStageOutcome.Success;
         }

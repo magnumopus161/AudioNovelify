@@ -1,0 +1,49 @@
+{
+  "id": "built-in-demo-anime-scene",
+  "name": "Demo - anime scene",
+  "description": "A single high-energy anime action scene with per-beat mood tags. Built as a BGM/ambience demo: each sample section is scored by a different musical mood so the sound stage can be exercised end to end without inventing source text.",
+  "defaultEmotion": "excited",
+  "sampleText": "Section 1 - The Skyline Holds Its Breath\n\nThe last tram of the evening slid past the seawall, and on the roof of the old ferry terminal, KAE stood with the city burning orange behind her. [mood:calm-tension] Wind pulled at her scarf. Somewhere below, sirens practiced their evening song, patient and unaware. She counted the seconds the way her master had taught her: not to fear the silence, but to hear what it was saving room for.\n\n[mood:rising] Then the air snapped. A hairline crack of violet light split the sky from harbor to hills, and the gulls went up all at once, a rising sheet of wings. KAE did not flinch. She drew the short blade at her hip and let its cold hum answer the sky.\n\nSection 2 - First Clash\n\nThe thing that came down through the crack wore the shape of a storm given claws. [mood:battle-intense] It struck the rooftop's edge and stone exploded outward; KAE slid under the second sweep, boots carving two bright lines in the gravel, and cut the tendon where wing met shoulder. Light sprayed like severed cables. Pain opened down her left arm, hot and honest, and she logged it the way she logged everything: later.\n\n[mood:desperate] It rose, folding its ruin into the dark, and the harbor lamps blew out one by one as the vacuum gathered for the drop strike. She had one breath, one angle, one chance. KAE bent her knees and the world went very, very quiet.\n\nSection 3 - The Cut That Ended It\n\nShe jumped into the silence. [mood:triumph-crescendo] Blade leading, scarf snapping like a war banner, she threaded the needle between the storm's own lightning and drove the cold hum straight through the violet core. For one heartbeat nothing moved. Then the crack unzipped into a thousand drifting sparks, gentle as festival embers, and the city's light came back on, block by block, as if apologizing.\n\n[mood:calm-resolution] KAE landed on the seawall as the last spark died against her palm. Below, the tram arrived, doors opening for passengers who would never know. She sheathed the blade, and for once the silence had nothing saved inside it at all.",
+  "cast": [
+    {
+      "name": "NARRATOR",
+      "voiceHint": "female-dramatic",
+      "emotionHint": "excited",
+      "personaDescription": "Cinematic action narration; fast beats, punchy lines.",
+      "notes": "Template default narrator."
+    },
+    {
+      "name": "KAE",
+      "voiceHint": "female-young-determined",
+      "emotionHint": "determined",
+      "personaDescription": "Young blade-swatch; terse, focused, dry wit under pressure.",
+      "notes": "Solo action lead."
+    }
+  ],
+  "sceneCues": [
+    {
+      "sectionIndex": 0,
+      "mood": "calm-tension -> rising",
+      "ambience": "evening-harbor-wind, distant-sirens, energy-crack-boom",
+      "location": "Rooftop of an old ferry terminal at dusk",
+      "characters": ["KAE"],
+      "imagePromptHint": "Anime rooftop duel pose, girl with short blade facing a violet crack in a sunset sky"
+    },
+    {
+      "sectionIndex": 1,
+      "mood": "battle-intense -> desperate",
+      "ambience": "stone-debris, wing-swooshes, lamp-failure-hum",
+      "location": "Same rooftop during the fight",
+      "characters": ["KAE"],
+      "imagePromptHint": "Storm-shaped creature with claws, girl sliding under attack, gravel sparks, anime action"
+    },
+    {
+      "sectionIndex": 2,
+      "mood": "triumph-crescendo -> calm-resolution",
+      "ambience": "festival-embers-shimmer, city-lights-rebooting, ocean-swell",
+      "location": "Seawall, night returning to normal",
+      "characters": ["KAE"],
+      "imagePromptHint": "Girl landing on a seawall amid drifting light embers, city lights relit behind her"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Smoke harness: links the pure planning types from the Uno app (Uno targets
+         net10.0-desktop and is not referenceable here). Same pattern as UI.Tests. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\OutputPlan.cs" Link="Linked\OutputPlan.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\SrtExportPlanner.cs" Link="Linked\SrtExportPlanner.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\SectionAnnotationRunner.cs" Link="Linked\SectionAnnotationRunner.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.AnnotationStudio\AudioNovelify.AnnotationStudio.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.UI\AudioNovelify.UI.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.SoundStage\AudioNovelify.SoundStage.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.VisualExport\AudioNovelify.VisualExport.csproj" />
+  </ItemGroup>
+</Project>

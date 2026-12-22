@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Pure command-registry + keyboard-routing library. UI-free so it can be
+         linked into (or referenced by) any test project and reused by the Uno
+         app without dragging WinUI/Reactor into unit tests. -->
+    <RootNamespace>AudioNovelify.Uno.PowerUser</RootNamespace>
+  </PropertyGroup>
+
+</Project>

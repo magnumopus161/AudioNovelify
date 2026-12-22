@@ -1,0 +1,48 @@
+{
+  "id": "built-in-vi-short-story",
+  "name": "Truyện ngắn tiếng Việt (VI short story)",
+  "description": "Truyện ngắn tiếng Việt khoảng 600 từ với hai nhân vật và hội thoại — dùng để thử pipeline annotate, render và phát ngay sau khi tạo dự án.",
+  "defaultEmotion": "neutral",
+  "sampleText": "Chương 1: Góc quán nhỏ\n\nSài Gòn về chiều, mưa rơi lất phất như những mũi kim mềm. Lan đẩy cánh cửa kính nhỏ của quán cà phê góc phố, hơi nước ấm phả vào mặt mang theo mùi cà phê rang đậm. Cô quen bước vào đây mỗi khi bài vở ở thư viện chất chồng lên nhau.\n\n\"Chị Lan again hả?\" — anh Minh, chủ quán, ngẩng đầu lên từ sau quầy, khóe môi cong lên. \"Hôm nay tôi có loại mới, Ethiope rang mộc, em thử đi.\"\n\nLan cười nhẹ, ngồi xuống chiếc ghế quen bên cửa sổ. \"Anh lại nói vậy tháng nào rồi. Tháng nào em cũng bảo lần cuối.\"\n\n\"Lần cuối của em năm nào cũng thành lần đầu của anh,\" Minh vừa nói vừa pha cà phê, động tác thuần thục như một nghi lễ nhỏ. Mùi khói dịu lan trong không khí. \"Đây, thử đi. Nóng đây.\"\n\nLy cà phê đặt trước mặt Lan còn bốc khói. Cô cầm lên, nhấp một ngụm, vị đắng nhẹ đọng lại trên đầu lưỡi rồi chuyển sang ngọt hậu. \"Ngon thật.\"\n\n\"Đã nói mà.\" Minh ngồi xuống đối diện, chờ đợi. Lan biết anh có chuyện muốn kể — cái cách anh ngồi xuống thay vì đứng đó lau ly chính là dấu hiệu.\n\n\"Chị có nghe tin chưa?\" Giọng anh trầm xuống. \"Thư viện quận đóng cửa rồi. Người ta nói sẽ xây cái mới ở chỗ công viên, nhưng chưa biết bao giờ xong.\"\n\nLan khựng lại, ly cà phê dừng giữa đường lên môi. \"Vậy bà Sáu biết đi đâu đọc sách? Bà ấy già rồi, mưa nhiều, đi lại khó khăn.\"\n\n\"Tôi cũng lo lắm,\" Minh thở dài. \"Nên tôi tính, cuối tuần này, tôi mang vài cái bàn cũ ra để ông bà tôi làm cái chỗ đọc sách nhỏ ngay dưới hiên nhà tôi. Người ta ghé mua cà phê, đọc sách free luôn.\"\n\nLan nhìn anh, ánh mắt từ bất ngờ chuyển sang ấm áp. \"Anh làm thật hả?\"\n\n\"Tôi không nói giỡn bao giờ chuyện này.\" Minh cười, lần này nghiêm túc. \"Chỉ là... quán này vốn để cho người ta ngồi lại, đúng không em?\"\n\nNgoài kia mưa vẫn rơi, nhưng trong góc quán nhỏ, không khí đã khác. Lan cảm thấy như có một thứ gì đó vừa được sắp xếp lại đúng chỗ — không phải sách, không phải bàn, mà là cách người ta chăm sóc cho nhau giữa thành phố bận rộn.\n\nChương 2: Cuối tuần\n\nSáng thứ Bảy, Lan đến sớm. Dưới hiên nhà Minh, mấy cái bàn gỗ đã được lau sạch, xếp ngay ngắn dưới bóng cây xanh. Bà Sáu cùng vài người lớn tuổi hàng xóm đang ngồi đọc báo, tiếng nói chuyện râm ran.\n\n\"Chị xem, bao nhiêu người thích rồi,\" Minh thì thầm, đưa cho Lan ly cà phê buổi sáng. \"Chị Lan thấy ổn không?\"\n\nLan ngắm nhìn quán đọc sách nhỏ nhắn ấy, gật đầu chậm rãi. \"Ổng. Hơn cả một quán cà phê, anh à.\"\n\nMặt trời lên, thành phố thức giấc, và góc nhỏ ấy đã trở thành một phần của nó — quiet, warm, and exactly where it belonged.",
+  "cast": [
+    {
+      "name": "NARRATOR",
+      "voiceHint": "female-warm",
+      "emotionHint": "neutral",
+      "personaDescription": "Giọng kể chậm rãi, ấm, phù hợp kể chuyện đời thường.",
+      "notes": "Template default narrator."
+    },
+    {
+      "name": "LAN",
+      "voiceHint": "female-young",
+      "emotionHint": "neutral",
+      "personaDescription": "Sinh viên thư viện, giọng trẻ, trong, thỉnh thoảng bất ngờ.",
+      "notes": "Main character 1."
+    },
+    {
+      "name": "MINH",
+      "voiceHint": "male-warm",
+      "emotionHint": "calm",
+      "personaDescription": "Chủ quán cà phê, giọng trầm, ấm, thân thiện.",
+      "notes": "Main character 2."
+    }
+  ],
+  "sceneCues": [
+    {
+      "sectionIndex": 0,
+      "mood": "warm-nostalgic",
+      "ambience": "rain-on-rooftop, quiet-cafe-interior",
+      "location": "Góc quán cà phê nhỏ ở Sài Gòn, chiều mưa",
+      "characters": ["LAN", "MINH"],
+      "imagePromptHint": "Cozy corner cafe in Saigon rain, warm light, two people at a wooden table"
+    },
+    {
+      "sectionIndex": 1,
+      "mood": "hopeful-bright",
+      "ambience": "morning-birds, soft-street-life",
+      "location": "Hiên nhà Minh, góc đọc sách cộng đồng cuối tuần",
+      "characters": ["LAN", "MINH", "BA SÁU"],
+      "imagePromptHint": "Weekend morning, small open-air reading corner under a house porch, neighbors reading"
+    }
+  ]
+}

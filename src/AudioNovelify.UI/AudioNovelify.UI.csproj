@@ -12,4 +12,9 @@
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
     <ProjectReference Include="..\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- ReadSecret/UnprotectSecret are internal to AudioNovelify.UI; mirrors the
+         InternalsVisibleTo pattern used by AnnotationStudio/Gateway/ImageStudio. -->
+    <InternalsVisibleTo Include="AudioNovelify.ConfigurationSweep.Tests" />
+  </ItemGroup>
 </Project>

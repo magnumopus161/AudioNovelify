@@ -1,6 +1,7 @@
-using AudioNovelify.Core;
+﻿using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.Infrastructure.Qa;
 using AudioNovelify.Infrastructure.Takes;
 using AudioNovelify.UI;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +13,8 @@ namespace AudioNovelify.Uno.Services;
 /// A/B audition). The renderer and gateway are owned by other threads and stay
 /// untouched: this service subscribes to the existing progress events and, when a
 /// chunk finishes with status "done", records the rendered wav as a take keyed by
-/// CONTENT hash (never by chunk Id, so re-annotation cannot misattach takes).
+/// CONTENT hash (never by chunk Id, so re-annotation cannot misattach takes), then
+/// runs the chunk QA pass (M1 qa-accessibility) and persists the verdict.
 /// </summary>
 /// <remarks>
 /// Threading: progress events fire on BatchRenderer worker threads, but rendering
@@ -27,9 +29,18 @@ public sealed class EditorTakeService : IAsyncDisposable
     private readonly IDbContextFactory<NovelDbContext> _dbFactory;
     private readonly Func<TtsOptions> _optionsProvider;
     private readonly UiProgress _progress;
+    private readonly Func<ChunkQaService>? _qaResolver;
+    private readonly Func<QaReportStore>? _qaReportResolver;
 
     private readonly SemaphoreSlim _subscriptionLock = new(1, 1);
     private bool _subscribed;
+
+    /// <summary>
+    /// Raised after a completed render is recorded as a take and QA'd, with the chunk
+    /// id and the QA verdict (null when QA is not wired). Lets the editor surface
+    /// flagged chunks without polling.
+    /// </summary>
+    public event Action<int, QaVerdict?>? TakeQaCompleted;
 
     /// <summary>
     /// Builds the service. Subscribing to the progress bus happens in
@@ -42,11 +53,20 @@ public sealed class EditorTakeService : IAsyncDisposable
     /// Current render options (config-derived). Read per completion so a config
     /// change mid-session cannot mix stale and fresh take keys.
     /// </param>
+    /// <param name="qaResolver">
+    /// Optional QA pass seam: when set, each completed chunk's wav is inspected by
+    /// <see cref="ChunkQaService"/> and the verdict surfaced through
+    /// <see cref="TakeQaCompleted"/> (and persisted via <paramref name="qaReportResolver"/>
+    /// when also set). QA failures are traced, never fatal.
+    /// </param>
+    /// <param name="qaReportResolver">Optional per-project QA report store (null = no persistence).</param>
     public EditorTakeService(
         IDbContextFactory<NovelDbContext> dbFactory,
         UiProgress progress,
         IEnumerable<string> wavRoots,
-        Func<TtsOptions> optionsProvider)
+        Func<TtsOptions> optionsProvider,
+        Func<ChunkQaService>? qaResolver = null,
+        Func<QaReportStore>? qaReportResolver = null)
     {
         ArgumentNullException.ThrowIfNull(dbFactory);
         ArgumentNullException.ThrowIfNull(progress);
@@ -57,6 +77,8 @@ public sealed class EditorTakeService : IAsyncDisposable
         _dbFactory = dbFactory;
         _progress = progress;
         _optionsProvider = optionsProvider;
+        _qaResolver = qaResolver;
+        _qaReportResolver = qaReportResolver;
         WavRoots = wavRoots.ToList();
     }
 
@@ -98,6 +120,26 @@ public sealed class EditorTakeService : IAsyncDisposable
         var profile = await resolved;
         var key = ChunkTakeKeys.ForRow(row, options, profile);
         return (row, key);
+    }
+
+    /// <summary>
+    /// The active take's wav for a script row's current content-hash family: the wav
+    /// the mixer, video export and SRT planning should consume, or null when no
+    /// active take exists (callers then fall back to the raw render).
+    /// </summary>
+    public async Task<string?> ResolveActiveWavPathAsync(int chunkId, CancellationToken ct = default)
+    {
+        var (_, key) = await ResolveKeyAsync(chunkId, ct).ConfigureAwait(false);
+        if (key is null)
+            return null;
+
+        var active = await _takes
+            .GetActiveTakeAsync(key.ChunkHash, key.VoiceParamsHash, ct)
+            .ConfigureAwait(false);
+        if (active is null)
+            return null;
+
+        return File.Exists(active.WavPath) ? active.WavPath : null;
     }
 
     /// <summary>Records a finished render as an active take of its content-hash family.</summary>
@@ -166,6 +208,7 @@ public sealed class EditorTakeService : IAsyncDisposable
         // by bookkeeping, and TakeStore's retry wrapper covers SQLite contention.
         _ = Task.Run(async () =>
         {
+            QaVerdict? verdict = null;
             try
             {
                 await SaveTakeForChunkAsync(chunkId).ConfigureAwait(false);
@@ -175,7 +218,64 @@ public sealed class EditorTakeService : IAsyncDisposable
                 System.Diagnostics.Trace.TraceWarning(
                     $"EditorTakeService failed to record take for chunk {chunkId}: {ex.Message}");
             }
+
+            try
+            {
+                verdict = await RunQaAsync(chunkId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // QA is advisory: an unreadable wav or missing ffmpeg never fails a chunk.
+                System.Diagnostics.Trace.TraceWarning(
+                    $"EditorTakeService QA pass failed for chunk {chunkId}: {ex.Message}");
+            }
+
+            try
+            {
+                TakeQaCompleted?.Invoke(chunkId, verdict);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"EditorTakeService QA event handler failed for chunk {chunkId}: {ex.Message}");
+            }
         });
+    }
+
+    /// <summary>
+    /// Runs the chunk QA pass (M1): inspects the recorded take's wav against the
+    /// chunk text and persists the verdict to the per-project report store. Null
+    /// when QA is not wired (qaResolver not supplied) or the row/wav is missing.
+    /// </summary>
+    internal async Task<QaVerdict?> RunQaAsync(int chunkId, CancellationToken ct = default)
+    {
+        if (_qaResolver is null)
+            return null;
+
+        var (row, _) = await ResolveKeyAsync(chunkId, ct).ConfigureAwait(false);
+        if (row is null)
+            return null;
+
+        var wavPath = ResolveWavPath(chunkId);
+        if (wavPath is null)
+            return null;
+
+        var verdict = _qaResolver().Inspect(wavPath, row.Text, ct);
+
+        if (_qaReportResolver is not null)
+        {
+            try
+            {
+                await _qaReportResolver().AppendAsync(verdict, chunkId, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"EditorTakeService QA report write failed for chunk {chunkId}: {ex.Message}");
+            }
+        }
+
+        return verdict;
     }
 
     private string? ResolveWavPath(int chunkId)

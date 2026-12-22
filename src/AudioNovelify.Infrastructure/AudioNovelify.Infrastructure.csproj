@@ -10,6 +10,9 @@
     <PackageReference Include="FFMpegCore" Version="6.0.0" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Templates\BuiltIn\*.json" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
     <ProjectReference Include="..\AudioNovelify.CostStudio\AudioNovelify.CostStudio.csproj" />
     <ProjectReference Include="..\AudioNovelify.AnnotationStudio\AudioNovelify.AnnotationStudio.csproj" />

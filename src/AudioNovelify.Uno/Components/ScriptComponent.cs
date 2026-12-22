@@ -25,6 +25,12 @@ public sealed class ScriptComponent : Component
             return ReactorHelpers.NoProjectSelected("Script", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
 
         var (bookText, setBookText) = UseState(project.SourceText);
+        // Keystrokes land in the ref only; the TextBox is remounted with the state
+        // value on reload/load, and the badge/actions read the LIVE box text via
+        // the ref. Typing in a novel-sized buffer no longer re-renders the whole
+        // workspace per keystroke (same pattern as ProjectsComponent's forms).
+        var bookTextRef = UseRef(project.SourceText);
+        var bookBoxRef = UseRef<WinUI.TextBox?>(null);
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
         var (rows, setRows) = UseState(new List<ScriptRow>());
@@ -60,7 +66,8 @@ public sealed class ScriptComponent : Component
         {
             try
             {
-                await services.Projects.SaveSourceTextAsync(project.Id, bookText);
+                var live = bookBoxRef.Current?.Text ?? bookTextRef.Current ?? bookText;
+                await services.Projects.SaveSourceTextAsync(project.Id, live);
                 projectCtx.RefreshProjects();
                 setStatus("Saved source text.");
             }
@@ -75,6 +82,7 @@ public sealed class ScriptComponent : Component
             try
             {
                 var content = await File.ReadAllTextAsync(path);
+                bookTextRef.Current = content;
                 setBookText(content);
                 await services.Projects.SaveSourceTextAsync(project.Id, content);
                 projectCtx.RefreshProjects();
@@ -108,13 +116,38 @@ public sealed class ScriptComponent : Component
                 // Per-section annotation with sliding-window scene state; each section runs
                 // the deterministic attribution-first parser and only sends the needs-llm
                 // subset to the LLM (cfg.UseFullLlmAnnotation restores full-section calls).
+                // Series memory (M3): a series-bound project with no saved cast yet is
+                // seeded from the series' stored memory, so volume N+1 continues the
+                // story state of volumes 1..N instead of annotating cold.
+                var memory = new AudioNovelify.Infrastructure.Series.SeriesMemoryStore(services.DbFactory);
+                var seed = project.SeriesId is int sid
+                    ? await memory.SeedAnnotationAsync(project.Id)
+                    : null;
+
                 var runner = new SectionAnnotationRunner(services.Llm);
-                var result = await runner.AnnotateAsync(
-                    bookText,
+                var state = await runner.AnnotateAsync(
+                    bookBoxRef.Current?.Text ?? bookTextRef.Current ?? bookText,
                     AnnotationStudio.AnnotationPromptBuilder.DefaultSystemPrompt,
                     preamble,
                     p => setStatus($"Annotating scene {p.Done} of {p.Total}..."),
-                    useFullLlm: cfg.UseFullLlmAnnotation);
+                    useFullLlm: cfg.UseFullLlmAnnotation,
+                    seedAccumulator: seed);
+                var result = state.Result;
+
+                // Save the extended memory back so the NEXT volume seeds from this one.
+                // Never fatal: the annotation itself already succeeded.
+                if (seed is not null && project.SeriesId is int memorySeriesId)
+                {
+                    try
+                    {
+                        await memory.SaveMemoryAsync(memorySeriesId, project.Id, state.Accumulator);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        System.Diagnostics.Trace.TraceWarning(
+                            $"Script annotation: series memory save failed for series {memorySeriesId}: {ex.Message}");
+                    }
+                }
 
                 // Catastrophic fallback: if no section produced chunks, retry the
                 // legacy whole-book single-shot path before giving up.
@@ -194,13 +227,14 @@ public sealed class ScriptComponent : Component
             StudioUI.Rows(10,
                 (GridSize.Auto, StudioUI.Columns(8,
                     (GridSize.Star(1), StudioUI.SectionTitle("Source Text")),
-                    (GridSize.Auto, StudioUI.Badge($"{bookText.Length} chars")))),
-                (GridSize.Star(1), TextBox(bookText, setBookText, placeholderText: "Paste book text or .txt content here")
+                    (GridSize.Auto, StudioUI.Badge($"{(bookBoxRef.Current?.Text ?? bookText).Length} chars")))),
+                (GridSize.Star(1), TextBox(bookText, v => bookTextRef.Current = v, placeholderText: "Paste book text or .txt content here")
                     .StudioInput()
                     .VAlign(VerticalAlignment.Stretch)
                     .OnMount(el =>
                     {
                         var tb = (WinUI.TextBox)el;
+                        bookBoxRef.Current = tb;
                         tb.AcceptsReturn = true;
                         tb.TextWrapping = TextWrapping.Wrap;
                     }))));

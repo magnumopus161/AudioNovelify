@@ -155,6 +155,29 @@ public static class NovelDbInitializer
                         """, ct);
                 }
 
+                // ---- M3 i18n schema batch (additive only, idempotent) ----
+
+                // BCP-47 language tag per script row (M3 translation). Null = project default.
+                if (!await ColumnExistsAsync(conn, "scripts", "Lang", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "scripts" ADD COLUMN "Lang" TEXT NULL;
+                        """, ct);
+                }
+
+                // Source-row id each row was translated from (M3 translation). Null = original.
+                if (!await ColumnExistsAsync(conn, "scripts", "TranslationOf", ct))
+                {
+                    await ExecuteNonQueryAsync(conn, """
+                        ALTER TABLE "scripts" ADD COLUMN "TranslationOf" INTEGER NULL;
+                        """, ct);
+                }
+
+                await ExecuteNonQueryAsync(conn, """
+                    CREATE INDEX IF NOT EXISTS "IX_scripts_TranslationOf"
+                    ON "scripts" ("TranslationOf");
+                    """, ct);
+
                 // Nullable series membership on projects (M3 series tables).
                 if (!await ColumnExistsAsync(conn, "projects", "SeriesId", ct))
                 {

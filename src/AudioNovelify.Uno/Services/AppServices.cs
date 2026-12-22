@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using System.Text.Json;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.SoundStage;
@@ -98,6 +99,26 @@ public sealed class AppServices : IAsyncDisposable
 
     /// <summary>Shared ffmpeg process runner with timeout support.</summary>
     public FfmpegRunner Ffmpeg { get; }
+
+    /// <summary>
+    /// Request timeout applied to the shared HttpClient (TTS/LLM/sidecar probes).
+    /// Explicit so it never falls back to the 100-second HttpClient default.
+    /// </summary>
+    public static readonly TimeSpan HttpTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Builds the app's shared HttpClient with an explicit request timeout.
+    /// Internal + public so tests can verify the timeout via reflection without
+    /// constructing the whole app. The client is shared by TtsGateway,
+    /// LlmGateway and LoraGateway and disposed by AppServices.DisposeAsync.
+    /// </summary>
+    internal static HttpClient CreateSharedHttpClient()
+    {
+        return new HttpClient
+        {
+            Timeout = HttpTimeout,
+        };
+    }
 
     /// <summary>
     /// Take-history bridge (M1): records finished renders as content-hash-keyed
@@ -225,7 +246,9 @@ public sealed class AppServices : IAsyncDisposable
 
         var projects = new ProjectStore(storage.DbFactory);
         var jobs = new JobStore(storage.DbFactory);
-        var http = new HttpClient();
+        // Explicit timeout: without this, .NET's HttpClient default (100s) applies
+        // to every TTS/LLM/sidecar probe sharing this client.
+        var http = CreateSharedHttpClient();
         Func<TtsProviderSettings> getTtsSettings = () => new TtsProviderSettings(
             TtsProviderSettings.ParseProvider(storage.Config.TtsProvider),
             storage.Config.TtsBaseUrl,
@@ -270,7 +293,12 @@ public sealed class AppServices : IAsyncDisposable
         var takes = new EditorTakeService(
             storage.DbFactory, progress,
             [wavDir, Path.Combine(projectsDir, "wavs")],
-            takeOptions);
+            takeOptions,
+            // QA (M1 qa-accessibility): every completed render is inspected and the
+            // verdict persisted to <dataDir>\qa\qa-report.json. Pure local NAudio
+            // analysis; failures inside the service are traced, never fatal.
+            qaResolver: () => new AudioNovelify.Infrastructure.Qa.ChunkQaService(),
+            qaReportResolver: () => new AudioNovelify.Infrastructure.Qa.QaReportStore(storage.DataDir));
         takes.StartAsync().GetAwaiter().GetResult();
 
         return new AppServices(
@@ -411,9 +439,87 @@ public sealed class AppServices : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Host.DisposeAsync();
-        await Takes.DisposeAsync();
-        Http.Dispose();
+        // Each step is individually guarded so one teardown failure can never
+        // strand the remaining resources (host loop, take bus, Http, DB pools).
+        try
+        {
+            await Host.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"AppHost dispose degraded: {ex.Message}");
+        }
+
+        try
+        {
+            await Takes.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"EditorTakeService dispose degraded: {ex.Message}");
+        }
+
+        try
+        {
+            Http.Dispose();
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"HttpClient dispose degraded: {ex.Message}");
+        }
+
         SqliteConnection.ClearAllPools();
+    }
+
+    /// <summary>
+    /// Writes a snapshot of the current configuration back to disk, preserving
+    /// any unknown/extra JSON fields written by other components or future
+    /// versions. ConfigurationStore.SaveAsync serializes only its known
+    /// snapshot type, so a naive Save would silently drop unknown fields.
+    /// Call this (not Config.SaveAsync) when persisting from the app so
+    /// sibling-owned fields survive.
+    /// </summary>
+    public async Task SaveConfigAsync()
+    {
+        await Config.SaveAsync();
+
+        var path = Config.ConfigPath;
+        if (!File.Exists(path))
+            return;
+
+        try
+        {
+            using var original = JsonDocument.Parse(File.ReadAllText(path));
+            if (original.RootElement.ValueKind != JsonValueKind.Object)
+                return;
+
+            // Rewrite the file we just wrote, merging in any top-level property
+            // the store does not know about.
+            var rewritten = await File.ReadAllTextAsync(path);
+            using var fresh = JsonDocument.Parse(rewritten);
+            if (fresh.RootElement.ValueKind != JsonValueKind.Object)
+                return;
+
+            var merged = new Dictionary<string, JsonElement>();
+            foreach (var prop in fresh.RootElement.EnumerateObject())
+                merged[prop.Name] = prop.Value.Clone();
+            foreach (var prop in original.RootElement.EnumerateObject())
+                merged.TryAdd(prop.Name, prop.Value.Clone());
+
+            var builder = new Dictionary<string, JsonElement>();
+            // Property order is not significant in JSON objects; insertion order kept for readability.
+            foreach (var (name, value) in merged)
+                builder[name] = value;
+
+            var mergedJson = JsonSerializer.Serialize(
+                builder.ToDictionary(kv => kv.Key, kv => kv.Value),
+                new JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(path, mergedJson);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Unknown-field preservation merge failed for '{path}': {ex.Message}");
+        }
     }
 }

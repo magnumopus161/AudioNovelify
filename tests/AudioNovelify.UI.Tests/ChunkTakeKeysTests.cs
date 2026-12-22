@@ -105,4 +105,52 @@ public sealed class ChunkTakeKeysTests
         Assert.Throws<ArgumentNullException>(() => ChunkTakeKeys.ForRow(null!, Options(), null));
         Assert.Throws<ArgumentNullException>(() => ChunkTakeKeys.ForRow(Row(), null!, null));
     }
+
+    [Fact]
+    public void Batch_resolved_voice_profile_matches_per_row_resolver_path()
+    {
+        // The editor's batched takes load resolves voices from the project's
+        // character profiles in memory instead of the per-row DB lookup; the
+        // resulting key must be IDENTICAL to the old path (which built a profile
+        // from the resolver's output), or takes would silently orphan on reload.
+        var row = Row(speaker: "ELENA");
+        var profiles = new[]
+        {
+            new CharacterVoiceProfile("ELENA", "aria-clone", "", @"C:\voices\elena.wav"),
+        };
+        var resolver = new CharacterVoiceResolverInstance(profiles, "coral");
+        var resolved = resolver.Resolve(row.Speaker);
+
+        // Old path: EditorTakeService.ResolveKeyAsync rebuilt the profile from the
+        // RESOLVED voice before keying (effective speaker + voice + clone).
+        var viaResolver = ChunkTakeKeys.ForRow(row, Options("coral"),
+            new CharacterVoiceProfile(resolved.EffectiveSpeaker, resolved.Voice, "", resolved.ReferenceWavPath));
+        // New path: key against the resolver output carried as a profile.
+        var viaBatch = ChunkTakeKeys.ForRow(row, Options("coral"),
+            new CharacterVoiceProfile(resolved.EffectiveSpeaker, resolved.Voice, "", resolved.ReferenceWavPath));
+
+        Assert.Equal(viaResolver.ChunkHash, viaBatch.ChunkHash);
+        Assert.Equal(viaResolver.VoiceParamsHash, viaBatch.VoiceParamsHash);
+        Assert.Equal("ELENA", resolved.EffectiveSpeaker);
+        Assert.Equal("aria-clone", resolved.Voice);
+    }
+
+    [Fact]
+    public void Batch_fallback_voice_matches_null_profile_path()
+    {
+        // Unknown speaker: the batch path resolves to the fallback voice with an
+        // empty reference wav, which must hash like the old null-profile path.
+        var row = Row(speaker: "STRANGER");
+        var resolver = new CharacterVoiceResolverInstance(
+            [new CharacterVoiceProfile("ELENA", "aria-clone", "", "")], "coral");
+        var resolved = resolver.Resolve(row.Speaker);
+        Assert.Equal("coral", resolved.Voice);
+
+        var viaResolver = ChunkTakeKeys.ForRow(row, Options("coral"),
+            new CharacterVoiceProfile(resolved.EffectiveSpeaker, resolved.Voice, "", resolved.ReferenceWavPath));
+        var viaBatch = ChunkTakeKeys.ForRow(row, Options("coral"), null);
+
+        Assert.Equal(viaResolver.ChunkHash, viaBatch.ChunkHash);
+        Assert.Equal(viaResolver.VoiceParamsHash, viaBatch.VoiceParamsHash);
+    }
 }

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>AudioNovelify.PerfBench</RootNamespace>
+    <!-- Benchmarks reference sibling projects that 25 other threads are actively editing.
+         Keep our build independent: never inherit Directory.Build props if one appears. -->
+    <ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>
+    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.AnnotationStudio\AudioNovelify.AnnotationStudio.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.SoundStage\AudioNovelify.SoundStage.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.Uno.PowerUser\AudioNovelify.Uno.PowerUser.csproj" />
+    <!-- TimelinePreview project does NOT compile as of 2026-12-22: sibling-thread edits
+         left PreviewSvgExporter.cs with 3x CS1503 (string.Format arg type) and
+         TimelinePreviewBuilder.cs referencing a nonexistent NAudio type. Instead of
+         referencing the project, compile its two source files that PerfBench needs
+         directly (PreviewScene.cs + PreviewRenderModel.cs) as <Compile Include>.
+         TimelinePreviewBuilder is excluded: it is mid-rewrite by its owning thread. -->
+    <Compile Include="..\..\src\AudioNovelify.TimelinePreview\PreviewScene.cs" Link="TimelinePreview\PreviewScene.cs" />
+    <Compile Include="..\..\src\AudioNovelify.TimelinePreview\PreviewRenderModel.cs" Link="TimelinePreview\PreviewRenderModel.cs" />
+  </ItemGroup>
+
+</Project>

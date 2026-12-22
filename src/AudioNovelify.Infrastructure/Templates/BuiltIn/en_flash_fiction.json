@@ -1,0 +1,55 @@
+{
+  "id": "built-in-en-flash-fiction",
+  "name": "English flash fiction (EN flash fiction)",
+  "description": "A ~500-word English flash fiction piece with two characters and dialogue. Good for testing the full annotate -> render -> play loop on a short, self-contained story.",
+  "defaultEmotion": "neutral",
+  "sampleText": "Chapter 1: The Bench\n\nThe bench at the end of Pier 9 had faced the sea for forty years, and Mara had faced it every morning since her husband's funeral. Six thirty. Coffee in the left pocket, thermos in the right, coat buttoned to the collar. The routine was small, but it held.\n\n\"You're late today,\" said the man on the other bench, without looking up from his newspaper.\n\nMara stopped. She had not spoken to this man in eleven months, and she had made a point of it.\n\n\"I'm not late,\" she said. \"You're just here early.\"\n\n\"Same bench,\" he said mildly. \"Different clock, same bench.\"\n\nShe sat down, because her legs had decided the argument for her. The sea was the color of wet slate. Gulls argued over nothing, enthusiastically, the way they always did when nobody was buying them anything.\n\n\"You knew Harold,\" she said at last. It was not a question.\n\n\"I did. He liked this bench. Said it was the only place in the city where the view didn't try to sell you anything.\" The man folded his paper into quarters, precise as a paper crane. \"He told me once that a routine is just a promise you keep to yourself.\"\n\nMara's coffee suddenly felt heavier in its pocket. Harold had said that. She had never told anyone he had said that.\n\n\"You talk to him?\"\n\n\"Every morning, in a way.\" The man stood, tucked the paper under his arm, and tipped an imaginary hat toward the empty air above the sea, where a dead man's laugh apparently still lived. \"See you tomorrow, Mara.\"\n\nShe watched him walk away down the boards, past the bait shop and the chandlery, small among the gulls. Then she sat a long time, listening to the water do its patient work against the pilings.\n\nChapter 2: The Next Morning\n\nSix thirty. Coffee in the left pocket, thermos in the right. But when Mara reached the end of Pier 9, the other bench was already taken - not by the man with the newspaper, but by a woman with a kite she was rebuilding out of tissue paper and old fishing line.\n\n\"Harold's bench,\" the woman said, noticing Mara's stare. \"He showed me how to sit here without flinching. Said the city owed him that.\"\n\nMara stood still for a moment. Then, for the first time in eleven months, she smiled at a stranger.\n\n\"It does,\" she said, and sat down.\n\nThe gulls argued on. The sea kept its appointments. And the bench, as it had for forty years, held.",
+  "cast": [
+    {
+      "name": "NARRATOR",
+      "voiceHint": "female-warm",
+      "emotionHint": "neutral",
+      "personaDescription": "Measured literary narration, quiet pacing.",
+      "notes": "Template default narrator."
+    },
+    {
+      "name": "MARA",
+      "voiceHint": "female-mature",
+      "emotionHint": "sad",
+      "personaDescription": "Grieving widow; guarded, dry, softening.",
+      "notes": "Main character."
+    },
+    {
+      "name": "MAN",
+      "voiceHint": "male-old",
+      "emotionHint": "calm",
+      "personaDescription": "Unseen friend of Harold; dry, gentle, cryptic.",
+      "notes": "Second character, chapter 1."
+    },
+    {
+      "name": "WOMAN",
+      "voiceHint": "female-warm",
+      "emotionHint": "warm",
+      "personaDescription": "Stranger with a kite; connects Mara to Harold.",
+      "notes": "Second character, chapter 2."
+    }
+  ],
+  "sceneCues": [
+    {
+      "sectionIndex": 0,
+      "mood": "melancholy-reflective",
+      "ambience": "sea-wind, distant-gulls, wooden-pier-creaks",
+      "location": "A weathered bench at the end of Pier 9, overcast morning",
+      "characters": ["MARA", "MAN"],
+      "imagePromptHint": "Lone woman in a coat on a pier bench, gray sea, gulls, morning fog"
+    },
+    {
+      "sectionIndex": 1,
+      "mood": "quiet-hope",
+      "ambience": "sea-wind-lighter, paper-rustling",
+      "location": "Same bench, next morning, brighter light",
+      "characters": ["MARA", "WOMAN"],
+      "imagePromptHint": "Stranger rebuilding a paper kite on a pier bench, soft dawn light"
+    }
+  ]
+}

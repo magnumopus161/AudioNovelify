@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AudioNovelify.TtsResilience.Tests" />
+  </ItemGroup>
+  <!-- Core-only by design: the resilient sender is reusable from TtsGateway
+       without a Gateway dependency, so this project's compile graph cannot be
+       broken by sibling work in Gateway (and it does not drag in
+       Infrastructure either). -->
+  <ItemGroup>
+    <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+  </ItemGroup>
+</Project>
