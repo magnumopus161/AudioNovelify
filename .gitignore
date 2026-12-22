@@ -5,3 +5,7 @@
 TestResults/
 __pycache__/
 *.pyc
+*.log
+run-*.txt
+.perch/quarantine-obj-diag/
+.perch/archive/

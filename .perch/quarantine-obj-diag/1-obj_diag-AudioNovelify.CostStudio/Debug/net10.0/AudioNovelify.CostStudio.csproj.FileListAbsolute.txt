@@ -1,5 +1,0 @@
-C:\Users\nguye\AudioNovelify\src\AudioNovelify.CostStudio\obj_diag\Debug\net10.0\AudioNovelify.CostStudio.GeneratedMSBuildEditorConfig.editorconfig
-C:\Users\nguye\AudioNovelify\src\AudioNovelify.CostStudio\obj_diag\Debug\net10.0\AudioNovelify.CostStudio.AssemblyInfoInputs.cache
-C:\Users\nguye\AudioNovelify\src\AudioNovelify.CostStudio\obj_diag\Debug\net10.0\AudioNovelify.CostStudio.AssemblyInfo.cs
-C:\Users\nguye\AudioNovelify\src\AudioNovelify.CostStudio\obj_diag\Debug\net10.0\AudioNovelify.CostStudio.csproj.CoreCompileInputs.cache
-C:\Users\nguye\AudioNovelify\src\AudioNovelify.CostStudio\obj_diag\Debug\net10.0\AudioNovelify.CostStudio.sourcelink.json
