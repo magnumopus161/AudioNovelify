@@ -31,6 +31,15 @@ public sealed class ScriptComponent : Component
         // workspace per keystroke (same pattern as ProjectsComponent's forms).
         var bookTextRef = UseRef(project.SourceText);
         var bookBoxRef = UseRef<WinUI.TextBox?>(null);
+
+        // A WinUI TextBox lays out its whole string on the UI thread, so handing it a
+        // novel-sized text (hundreds of thousands of chars) freezes the app. Above this
+        // limit the box shows a read-only head of the text; the full text stays in
+        // bookTextRef and is what Generate and Save use.
+        const int BoxCharLimit = 12_000;
+        var isPreview = bookText.Length > BoxCharLimit;
+        var boxValue = isPreview ? bookText[..BoxCharLimit] : bookText;
+
         var (status, setStatus) = UseState("");
         var (isBusy, setIsBusy) = UseState(false);
         var (rows, setRows) = UseState(new List<ScriptRow>());
@@ -62,11 +71,17 @@ public sealed class ScriptComponent : Component
             return () => disposed = true;
         }, [project.Id]);
 
+        // The authoritative full text: the box only holds a preview when the text is
+        // large, so reading TextBox.Text there would save a truncated novel.
+        string CurrentFullText() => isPreview
+            ? bookTextRef.Current ?? bookText
+            : bookBoxRef.Current?.Text ?? bookTextRef.Current ?? bookText;
+
         async Task SaveSourceTextAsync()
         {
             try
             {
-                var live = bookBoxRef.Current?.Text ?? bookTextRef.Current ?? bookText;
+                var live = CurrentFullText();
                 await services.Projects.SaveSourceTextAsync(project.Id, live);
                 projectCtx.RefreshProjects();
                 setStatus("Saved source text.");
@@ -126,7 +141,7 @@ public sealed class ScriptComponent : Component
 
                 var runner = new SectionAnnotationRunner(services.Llm);
                 var state = await runner.AnnotateAsync(
-                    bookBoxRef.Current?.Text ?? bookTextRef.Current ?? bookText,
+                    CurrentFullText(),
                     AnnotationStudio.AnnotationPromptBuilder.DefaultSystemPrompt,
                     preamble,
                     p => setStatus($"Annotating scene {p.Done} of {p.Total}..."),
@@ -159,13 +174,13 @@ public sealed class ScriptComponent : Component
                         services.Llm,
                         string.IsNullOrWhiteSpace(customSys) ? DefaultAnnotateSystem : customSys,
                         string.IsNullOrWhiteSpace(preamble) ? DefaultAnnotateUser : preamble + "\n\n" + DefaultAnnotateUser);
-                    chunks = await annotator.AnnotateAsync(bookText);
+                    chunks = await annotator.AnnotateAsync(CurrentFullText());
                 }
 
                 // Diff-and-update replace: ProjectStore keeps row Ids and Status for
                 // unchanged content, so rendered audio and manual edits survive
                 // re-annotation. Wav files are deliberately NOT cleared here.
-                var updated = await services.Projects.ReplaceScriptAsync(project.Id, chunks, bookText);
+                var updated = await services.Projects.ReplaceScriptAsync(project.Id, chunks, CurrentFullText());
                 setRows(updated.ToList());
 
                 var projectRoot = StoragePaths.ProjectRootDir(services.ProjectsDir, project.Id);
@@ -227,9 +242,24 @@ public sealed class ScriptComponent : Component
             StudioUI.Rows(10,
                 (GridSize.Auto, StudioUI.Columns(8,
                     (GridSize.Star(1), StudioUI.SectionTitle("Source Text")),
-                    (GridSize.Auto, StudioUI.Badge($"{(bookBoxRef.Current?.Text ?? bookText).Length} chars")))),
-                (GridSize.Star(1), TextBox(bookText, v => bookTextRef.Current = v, placeholderText: "Paste book text or .txt content here")
+                    (GridSize.Auto, StudioUI.Badge($"{(bookTextRef.Current ?? bookText).Length:N0} chars")))),
+                (GridSize.Auto, isPreview
+                    ? StudioUI.MutedText($"Large text: showing the first {BoxCharLimit:N0} characters read-only so the editor stays responsive. All {bookText.Length:N0} characters are kept and used for annotation and saving.")
+                    : Empty()),
+                (GridSize.Star(1), TextBox(boxValue, v =>
+                    {
+                        // In preview mode the box only holds the head of the text; never let a
+                        // programmatic Text set overwrite the full text held in the ref.
+                        if (isPreview)
+                            return;
+                        bookTextRef.Current = v;
+                        // Pasting a novel into the box would freeze the same way: switch to the
+                        // read-only preview instead of laying out the whole string.
+                        if (v.Length > BoxCharLimit)
+                            setBookText(v);
+                    }, placeholderText: "Paste book text or .txt content here")
                     .StudioInput()
+                    .IsReadOnly(isPreview)
                     .VAlign(VerticalAlignment.Stretch)
                     .OnMount(el =>
                     {
