@@ -9,3 +9,4 @@ __pycache__/
 run-*.txt
 .perch/quarantine-obj-diag/
 .perch/archive/
+.perch/test-secrets.json
