@@ -357,20 +357,8 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         GateResult gate,
         CancellationToken ct)
     {
-        // Confident lines: final script rows immediately, no LLM involvement.
-        var settled = new List<SceneChunk>(gate.PassedCount);
-        foreach (var line in gate.All)
-        {
-            if (line.Confidence >= gate.Threshold)
-            {
-                settled.Add(new SceneChunk(
-                    line.Speaker, line.Text, "neutral", 0.5, "",
-                    line.PauseAfterMs, null));
-            }
-        }
-
         if (gate.ZeroEscalations)
-            return (new SceneAnnotation(section.Index, settled, null, ""), true);
+            return (new SceneAnnotation(section.Index, InBookOrder(gate, []), null, ""), true);
 
         // Escalated subset: the LLM corrects the speaker guess and adds emotion.
         var items = EscalationGate.BuildPayload(gate.All, section.Text, gate.Threshold);
@@ -379,21 +367,49 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (await CompleteAndParseAsync(systemPrompt, userPrompt, section.Index, a => a.Chunks.Count > 0, ct) is { } ann)
-            {
-                // Corrections replace the escalated draft lines in the order the
-                // model returned them; the confident lines are untouched.
-                var merged = settled.Concat(ann.Chunks).ToList();
-                return (new SceneAnnotation(section.Index, merged, ann.Scene, ann.Summary), true);
-            }
+                return (new SceneAnnotation(section.Index, InBookOrder(gate, ann.Chunks), ann.Scene, ann.Summary), true);
         }
 
-        foreach (var line in gate.Escalated)
+        return (new SceneAnnotation(section.Index, InBookOrder(gate, []), null, ""), true);
+    }
+
+    /// <summary>
+    /// One chunk per parsed line, in the order of the book. Confident lines keep the parser's
+    /// speaker; each escalated line takes the model's correction for it, or keeps its draft when
+    /// the model gave none. The line's own text is always kept, so the model cannot drop or move text.
+    /// </summary>
+    private static List<SceneChunk> InBookOrder(GateResult gate, IReadOnlyList<SceneChunk> corrections)
+    {
+        // Replies are matched by text first; position only counts when the model answered every line.
+        var positional = corrections.Count == gate.Escalated.Count;
+        var unused = corrections.ToList();
+        var chunks = new List<SceneChunk>();
+        var escalated = 0;
+
+        foreach (var line in gate.All)
         {
-            settled.Add(new SceneChunk(
-                line.Speaker, line.Text, "neutral", 0.5, "",
-                line.PauseAfterMs, null));
+            SceneChunk? correction = null;
+            if (line.Confidence < gate.Threshold)
+            {
+                var key = RowDeduper.Normalize(line.Text);
+                correction = unused.FirstOrDefault(c => RowDeduper.Normalize(c.Text) == key)
+                    ?? (positional ? corrections[escalated] : null);
+                if (correction is not null)
+                    unused.Remove(correction);
+                escalated++;
+            }
+
+            chunks.Add(correction is null
+                ? new SceneChunk(line.Speaker, line.Text, "neutral", 0.5, "", line.PauseAfterMs, null)
+                : correction with
+                {
+                    Speaker = string.IsNullOrWhiteSpace(correction.Speaker) ? line.Speaker : correction.Speaker,
+                    Text = line.Text,
+                    PauseMs = correction.PauseMs ?? line.PauseAfterMs,
+                });
         }
-        return (new SceneAnnotation(section.Index, settled, null, ""), true);
+
+        return chunks;
     }
 
     /// <summary>

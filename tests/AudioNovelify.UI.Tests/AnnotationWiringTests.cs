@@ -245,6 +245,34 @@ public sealed class AnnotationWiringTests
         Assert.Equal(2, fake.Prompts.Count);
     }
 
+    // ---------- Book order ----------
+
+    [Theory]
+    [InlineData(false)] // the model answers for every escalated line
+    [InlineData(true)]  // the model gives nothing usable, so the drafts are kept
+    public async Task Attribution_first_chunks_stay_in_book_order(bool unusableReply)
+    {
+        var book = "Chapter 1\nThe door opened.\n\n\"Who is there?\"\n\nNobody answered him.\n\n"
+                 + "\"Only me,\" she said.\n\nThe lamp went out.\n";
+        var expected = new SectionAnnotationRunner(new FakeLlm((_, _) => "not json"));
+        var inOrder = (await expected.AnnotateAsync(book, "sys-order", null, null)).Chunks.Select(c => c.Text).ToList();
+
+        var fake = new FakeLlm((_, prompt) => unusableReply
+            ? "not json"
+            : "{\"chunks\":[" + string.Join(",", System.Text.RegularExpressions.Regex
+                    .Matches(prompt, "(?m)^line \\d+: \"(.*)\" — draft speaker")
+                    .Select(m => "{\"speaker\":\"Lan\",\"text\":"
+                        + System.Text.Json.JsonSerializer.Serialize(m.Groups[1].Value) + "}"))
+              + "],\"summary\":\"x\"}");
+        var result = await new SectionAnnotationRunner(fake).AnnotateAsync(book, "sys-order-" + unusableReply, null, null);
+
+        var positions = result.Chunks.Select(c => book.IndexOf(c.Text.Trim('"'), StringComparison.Ordinal)).ToList();
+        Assert.True(positions.Count > 2);
+        Assert.DoesNotContain(-1, positions);
+        Assert.Equal(positions.OrderBy(p => p), positions);
+        Assert.Equal(inOrder.Count, result.Chunks.Count);
+    }
+
     // ---------- Scene cue sidecar ----------
 
     [Fact]
