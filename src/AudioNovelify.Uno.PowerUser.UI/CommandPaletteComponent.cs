@@ -26,10 +26,18 @@ public sealed class CommandPaletteComponent
 {
     private readonly PowerUserController _controller;
 
-    public CommandPaletteComponent(PowerUserController controller)
+    private readonly Action? _onChanged;
+
+    /// <param name="controller">Palette state and command registry.</param>
+    /// <param name="onChanged">
+    /// Called after the overlay mutates palette state itself (typing, clicking),
+    /// which the state machine does not announce.
+    /// </param>
+    public CommandPaletteComponent(PowerUserController controller, Action? onChanged = null)
     {
         ArgumentNullException.ThrowIfNull(controller);
         _controller = controller;
+        _onChanged = onChanged;
     }
 
     public PowerUserController Controller => _controller;
@@ -48,14 +56,24 @@ public sealed class CommandPaletteComponent
         var selected = state.SelectedIndex;
 
         Element QueryBox() =>
-            TextBox(state.Query, q => state.SetQuery(q),
+            TextBox(state.Query, q =>
+                {
+                    if (q == state.Query)
+                        return;
+                    state.SetQuery(q);
+                    _onChanged?.Invoke();
+                },
                 placeholderText: "Type a command...",
-                header: null);
+                header: null)
+            .AutomationName("Search commands")
+            .AutomationId("palette-query")
+            .OnMount(element => element.Loaded += (_, _) =>
+                (element as Microsoft.UI.Xaml.Controls.Control)?.Focus(FocusState.Programmatic));
 
         Element ResultRow(PaletteCommand cmd, int index)
         {
             var isSelected = index == selected;
-            var label = TextBlock(cmd.Title)
+            var label = TextBlock(isSelected ? $"› {cmd.Title}" : cmd.Title)
                 .FontSize(13.5)
                 .Foreground(isSelected ? PaletteUI.AccentText : PaletteUI.TextPrimary);
             var group = string.IsNullOrWhiteSpace(cmd.Group)
@@ -90,7 +108,10 @@ public sealed class CommandPaletteComponent
                     }
                 }
                 _ = state.ExecuteSelectedAsync();
+                _onChanged?.Invoke();
             })
+            .AutomationName(isSelected ? $"{cmd.Title}, selected" : cmd.Title)
+            .AutomationId($"palette-{cmd.Id}")
             .Padding(0)
             .Background(PaletteUI.Transparent())
             .HAlign(HorizontalAlignment.Stretch);
@@ -101,11 +122,17 @@ public sealed class CommandPaletteComponent
             if (results.Count == 0)
                 return PaletteUI.MutedText("No matching commands.");
 
-            var rows = new List<Element>(results.Count);
-            for (var i = 0; i < results.Count; i++)
+            // Window the list around the selection so arrow keys never move it off screen.
+            const int Visible = 9;
+            var first = Math.Clamp(selected - Visible / 2, 0, Math.Max(0, results.Count - Visible));
+            var last = Math.Min(results.Count, first + Visible);
+            var rows = new List<Element>(Visible + 1);
+            for (var i = first; i < last; i++)
                 rows.Add(ResultRow(results[i], i));
+            if (results.Count > Visible)
+                rows.Add(PaletteUI.MicroText($"{first + 1}-{last} of {results.Count} commands"));
 
-            return PaletteUI.VScroll(VStack(2, rows.Cast<Element>().ToArray()));
+            return VStack(2, rows.ToArray());
         }
 
         Element Header() => HStack(8,
@@ -155,8 +182,14 @@ public sealed class CommandPaletteComponent
     public void AttachWindowKeyHandler(Microsoft.UI.Xaml.Window window)
     {
         ArgumentNullException.ThrowIfNull(window);
-        if (window.Content is not FrameworkElement root)
-            return;
+        if (window.Content is FrameworkElement root)
+            AttachKeyHandler(root);
+    }
+
+    /// <summary>Same as <see cref="AttachWindowKeyHandler"/> for a host that holds the root element.</summary>
+    public void AttachKeyHandler(FrameworkElement root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
 
         KeyEventHandler handler = (_, e) =>
         {
@@ -187,7 +220,9 @@ public sealed class CommandPaletteComponent
             as DependencyObject;
         while (focused is not null)
         {
-            if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(focused)
+            // Buttons are skipped: the "Editor" nav button must keep its own Space key.
+            if (focused is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase &&
+                Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(focused)
                     .Equals("editor", StringComparison.OrdinalIgnoreCase))
                 return KeyboardContext.Editor;
             focused = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(focused);

@@ -213,7 +213,7 @@ internal static class StudioUI
 
         var headerWithCloseBtn = Columns(12,
             (GridSize.Star(1), titleEl.VAlign(VerticalAlignment.Center)),
-            (GridSize.Auto, Button("✕", onClose).GhostButton().IsEnabled(canClose).VAlign(VerticalAlignment.Top)));
+            (GridSize.Auto, Button("✕", onClose).AutomationName("Close dialog").AutomationId("modal-close").GhostButton().IsEnabled(canClose).VAlign(VerticalAlignment.Top)));
 
         var dialogChildren = new List<Element>
         {
@@ -346,7 +346,7 @@ internal static class StudioUI
     /// <summary>
     /// Creates a custom sidebar navigation button with active indicator bar and hover/pressed states.
     /// </summary>
-    public static ButtonElement NavItemButton(string label, string iconSymbol, bool isActive, Action onClick, string? badge = null)
+    public static ButtonElement NavItemButton(string label, string tag, string iconSymbol, bool isActive, Action onClick, string? badge = null)
     {
         var fg = isActive ? StudioTheme.AccentText : StudioTheme.TextSecondary;
         var indicator = Border(Empty())
@@ -373,7 +373,13 @@ internal static class StudioUI
         var button = Button(content, onClick)
             .HAlign(HorizontalAlignment.Stretch)
             .HorizontalContentAlignment(HorizontalAlignment.Stretch)
-            .Padding(8, 7);
+            .Padding(8, 7)
+            // Composite content has no accessible name of its own, so spell it out,
+            // including the selected state that is otherwise shown by color and weight.
+            .AutomationName(label
+                + (string.IsNullOrWhiteSpace(badge) ? "" : $", {badge}")
+                + (isActive ? ", current page" : ""))
+            .AutomationId($"nav-{tag}");
 
         return isActive
             ? ApplyButtonStyle(

@@ -25,5 +25,8 @@
     <ProjectReference Include="..\AudioNovelify.UI\AudioNovelify.UI.csproj" />
     <ProjectReference Include="..\AudioNovelify.SoundStage\AudioNovelify.SoundStage.csproj" />
     <ProjectReference Include="..\AudioNovelify.VisualExport\AudioNovelify.VisualExport.csproj" />
+    <ProjectReference Include="..\AudioNovelify.LogViewer\AudioNovelify.LogViewer.csproj" />
+    <ProjectReference Include="..\AudioNovelify.TimelinePreview\AudioNovelify.TimelinePreview.csproj" />
+    <ProjectReference Include="..\AudioNovelify.Uno.PowerUser.UI\AudioNovelify.Uno.PowerUser.UI.csproj" />
   </ItemGroup>
 </Project>
