@@ -384,7 +384,8 @@ public sealed class EditorComponent : Component
                 var cast = await services.Projects.GetCharactersAsync(project.Id);
                 var missing = Workflow.UnvoicedSpeakers(
                     latest.Where(r => r.Status == "pending").Select(r => r.Speaker),
-                    cast.Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath)));
+                    cast.Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath)),
+                    TtsCapabilities.UsesReferenceAudio(services.Config.TtsProvider, services.Config.TtsModel));
                 if (missing.Count == 0)
                     await RenderPendingAsync();
                 else

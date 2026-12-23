@@ -414,7 +414,8 @@ public sealed class TtsGateway
                 ? $"Speak with {chunk.Emotion} emotion."
                 : "";
 
-        return await PostOpenAiSpeechAsync(settings, model, voice, chunk.Text, instructions, ct, chunk);
+        var reference = TtsCapabilities.IsQwen3Tts(model) ? options.ReferenceWavPath : "";
+        return await PostOpenAiSpeechAsync(settings, model, voice, chunk.Text, instructions, ct, chunk, reference);
     }
 
     private Task<byte[]> VoiceDesignOpenAiAsync(
@@ -425,6 +426,14 @@ public sealed class TtsGateway
     {
         var model = FirstNonBlank(settings.Model, "gpt-4o-mini-tts");
         var voice = FirstNonBlank(settings.DefaultVoice, "coral");
+        if (TtsCapabilities.IsQwen3Tts(model))
+        {
+            var baseUrl = RequireBaseUrl(settings.BaseUrl, "OpenAI-compatible TTS");
+            var payload = new Dictionary<string, object> { ["input"] = text, ["instructions"] = description?.Trim() ?? "" };
+            return _sender.SendAsync(
+                () => Authorized(JsonPost($"{baseUrl}/audio/design", payload), settings), "Voice design", ct);
+        }
+
         return PostOpenAiSpeechAsync(settings, model, voice, text, description?.Trim() ?? "", ct);
     }
 
@@ -435,7 +444,8 @@ public sealed class TtsGateway
         string input,
         string instructions,
         CancellationToken ct,
-        ScriptChunk? chunk = null)
+        ScriptChunk? chunk = null,
+        string referenceWavPath = "")
     {
         var baseUrl = RequireBaseUrl(settings.BaseUrl, "OpenAI-compatible TTS");
         var payload = new Dictionary<string, object>
@@ -447,14 +457,26 @@ public sealed class TtsGateway
         };
         if (!string.IsNullOrWhiteSpace(instructions) && SupportsOpenAiInstructions(model))
             payload["instructions"] = instructions;
-
-        return await _sender.SendAsync(() =>
+        if (!string.IsNullOrWhiteSpace(referenceWavPath))
         {
-            var req = JsonPost($"{baseUrl}/audio/speech", payload);
-            if (!string.IsNullOrWhiteSpace(settings.ApiKey))
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
-            return req;
-        }, "OpenAI TTS", ct, chunk);
+            if (!File.Exists(referenceWavPath))
+                throw new InvalidOperationException($"Reference WAV not found: {referenceWavPath}");
+            // Sent with every request, so a server that scaled down has nothing to remember.
+            payload["ref_audio"] = Convert.ToBase64String(await File.ReadAllBytesAsync(referenceWavPath, ct));
+            var transcript = Path.ChangeExtension(referenceWavPath, ".txt");
+            if (File.Exists(transcript))
+                payload["ref_text"] = (await File.ReadAllTextAsync(transcript, ct)).Trim();
+        }
+
+        return await _sender.SendAsync(
+            () => Authorized(JsonPost($"{baseUrl}/audio/speech", payload), settings), "OpenAI TTS", ct, chunk);
+    }
+
+    private static HttpRequestMessage Authorized(HttpRequestMessage request, TtsProviderSettings settings)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.ApiKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
+        return request;
     }
 
     private async Task<byte[]> SpeakElevenLabsAsync(

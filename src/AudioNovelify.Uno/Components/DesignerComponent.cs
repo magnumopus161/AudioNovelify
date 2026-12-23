@@ -1,3 +1,4 @@
+using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
 using Microsoft.UI.Reactor;
@@ -81,6 +82,7 @@ public sealed class DesignerComponent : Component
                 var safeName = StoragePaths.SanitizeFileName(voiceName, "custom_voice");
                 var path = Path.Combine(voicesDir, $"{safeName}.wav");
                 await File.WriteAllBytesAsync(path, wav);
+                await File.WriteAllTextAsync(Path.ChangeExtension(path, ".txt"), trimmedSample);
 
                 string assignedMsg = "";
                 if (assignIdx > 0 && assignIdx <= characters.Count)
@@ -111,9 +113,11 @@ public sealed class DesignerComponent : Component
             .Concat(characters.Select(c => c.Name))
             .ToArray();
 
+        var canDesign = TtsCapabilities.UsesReferenceAudio(services.Config.TtsProvider, services.Config.TtsModel);
         var actions = HStack(8,
+            canDesign ? Empty() : StudioUI.MutedText("The current TTS model cannot design or clone voices."),
             isBusy ? ProgressIndeterminate().Width(100) : Empty(),
-            Button("Generate Voice Reference", () => _ = DesignAsync()).PrimaryButton().IsEnabled(!isBusy));
+            Button("Generate Voice Reference", () => _ = DesignAsync()).PrimaryButton().IsEnabled(!isBusy && canDesign));
 
         var leftFormPanel = StudioUI.Panel(VStack(12,
             StudioUI.SectionTitle("Design Reference Voice"),

@@ -8,10 +8,11 @@ public sealed record WorkflowStep(string Title, string Page, string State, bool 
 /// <summary>Import, generate, review characters, render, export.</summary>
 public static class Workflow
 {
-    /// <summary>Speakers with neither a voice nor a reference WAV, after following aliases.</summary>
+    /// <summary>Speakers with neither a voice nor a usable reference WAV, after following aliases.</summary>
     public static IReadOnlyList<string> UnvoicedSpeakers(
         IEnumerable<string> speakers,
-        IEnumerable<CharacterVoiceProfile> characters)
+        IEnumerable<CharacterVoiceProfile> characters,
+        bool referenceWavCounts)
     {
         var resolver = new CharacterVoiceResolverInstance(characters, "");
         return speakers
@@ -19,7 +20,7 @@ public static class Workflow
             .Where(speaker =>
             {
                 var voice = resolver.Resolve(speaker);
-                return voice.Voice.Length == 0 && voice.ReferenceWavPath.Length == 0;
+                return voice.Voice.Length == 0 && !(referenceWavCounts && voice.ReferenceWavPath.Length > 0);
             })
             .ToList();
     }
@@ -27,10 +28,11 @@ public static class Workflow
     public static IReadOnlyList<WorkflowStep> Steps(
         bool hasSource,
         IReadOnlyList<(string Speaker, string Status)> rows,
-        IEnumerable<CharacterVoiceProfile> characters)
+        IEnumerable<CharacterVoiceProfile> characters,
+        bool referenceWavCounts)
     {
         var hasScript = rows.Count > 0;
-        var unvoiced = UnvoicedSpeakers(rows.Select(r => r.Speaker), characters).Count;
+        var unvoiced = UnvoicedSpeakers(rows.Select(r => r.Speaker), characters, referenceWavCounts).Count;
         var rendered = rows.Count(r => r.Status == "done");
         var allRendered = hasScript && rendered == rows.Count;
 

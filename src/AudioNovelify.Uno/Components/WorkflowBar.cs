@@ -1,4 +1,5 @@
 using AudioNovelify.Core;
+using AudioNovelify.Gateway;
 using AudioNovelify.Uno.Services;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
@@ -35,7 +36,8 @@ public sealed class WorkflowBar : Component
                         setSteps(Workflow.Steps(
                             !string.IsNullOrWhiteSpace(project?.SourceText),
                             rows.Select(r => (r.Speaker, r.Status)).ToList(),
-                            characters.Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath))));
+                            characters.Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath)),
+                            TtsCapabilities.UsesReferenceAudio(services.Config.TtsProvider, services.Config.TtsModel)));
                 }
                 catch (Exception ex)
                 {

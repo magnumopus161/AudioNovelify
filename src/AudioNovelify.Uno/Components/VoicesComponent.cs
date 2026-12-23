@@ -19,6 +19,10 @@ public sealed class VoicesComponent : Component
         if (projectCtx.ActiveProject is not { } project)
             return ReactorHelpers.NoProjectSelected("Characters & Voices", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
 
+        // Design WAV stays off unless the TTS model actually uses reference audio when rendering.
+
+        var canDesign = TtsCapabilities.UsesReferenceAudio(services.Config.TtsProvider, services.Config.TtsModel);
+
         var fallbackVoice = string.IsNullOrWhiteSpace(services.Config.Voice)
             ? "coral"
             : services.Config.Voice;
@@ -160,10 +164,16 @@ public sealed class VoicesComponent : Component
                         var sampleText = string.IsNullOrWhiteSpace(persona.SampleText)
                             ? $"Hello, I am {ch.Name}."
                             : persona.SampleText;
-                        var wav = await services.Tts.VoiceDesignAsync(persona.Description, sampleText);
-                        var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
-                        var refPath = Path.Combine(voicesDir, $"{safeName}.wav");
-                        await File.WriteAllBytesAsync(refPath, wav);
+                        // Without a backend that uses reference audio, only the persona text is generated.
+                        var refPath = ch.ReferenceWavPath;
+                        if (canDesign)
+                        {
+                            var wav = await services.Tts.VoiceDesignAsync(persona.Description, sampleText);
+                            var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
+                            refPath = Path.Combine(voicesDir, $"{safeName}.wav");
+                            await File.WriteAllBytesAsync(refPath, wav);
+                            await File.WriteAllTextAsync(Path.ChangeExtension(refPath, ".txt"), sampleText);
+                        }
 
                         updated.Add(new CharacterRow
                         {
@@ -216,6 +226,7 @@ public sealed class VoicesComponent : Component
                 var safeName = StoragePaths.SanitizeFileName(ch.Name.ToLowerInvariant(), "speaker");
                 var refPath = Path.Combine(services.ProjectVoicesDir(project.Id), $"{safeName}.wav");
                 await File.WriteAllBytesAsync(refPath, wav);
+                await File.WriteAllTextAsync(Path.ChangeExtension(refPath, ".txt"), sample);
 
                 await services.Projects.UpsertCharacterAsync(
                     project.Id,
@@ -450,7 +461,7 @@ public sealed class VoicesComponent : Component
                             (GridSize.Auto, Button("Design WAV", () => _ = DesignForCharacterAsync(c))
                                 .SecondaryButton()
                                 .VAlign(VerticalAlignment.Bottom)
-                                .IsEnabled(!isBusy)))
+                                .IsEnabled(!isBusy && canDesign)))
                     )).WithKey($"char-{c.Id}");
                 })
             );
