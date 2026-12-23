@@ -77,7 +77,7 @@ so it is left as explicit follow-up. Add a project reference
    - Wrap the current page render in
      `StudioUI.WithModal(page, palette.IsOpen ? new CommandPaletteComponent(powerUser).Build() : null)`.
    - Nav wiring: map `nav.*` command handlers to the existing `setSelectedTag(...)`
-     closure (`"projects" | "dataset" | "training" | "setup"`).
+     closure (`"projects" | "setup"`).
 
 3. **Window key capture** — in `Program.cs` configure, after first render the window
    exists; call `new CommandPaletteComponent(powerUser).AttachWindowKeyHandler(window)`

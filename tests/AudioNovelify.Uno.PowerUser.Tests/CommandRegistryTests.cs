@@ -104,8 +104,6 @@ public class CommandRegistryTests
 
         var ids = registry.Commands.Select(c => c.Id).ToList();
         Assert.Contains("nav.projects", ids);
-        Assert.Contains("nav.dataset", ids);
-        Assert.Contains("nav.training", ids);
         Assert.Contains("nav.setup", ids);
         Assert.Contains("render.run-pending", ids);
         Assert.Contains("export.srt", ids);

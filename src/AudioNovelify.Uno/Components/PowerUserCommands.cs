@@ -25,8 +25,6 @@ internal static class PowerUserCommands
         ("result", "Go to Result", ["export", "srt", "video", "bgm", "mix", "merge"]),
         ("episode", "Go to Episode", ["pipeline"]),
         ("player", "Open player", ["play", "audio"]),
-        ("dataset", "Go to Dataset", ["import"]),
-        ("training", "Go to Training", ["train"]),
         ("setup", "Go to Setup", ["settings", "config", "tts"]),
         ("logs", "Go to Logs", ["errors", "diagnostics"]),
     ];

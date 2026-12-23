@@ -12,8 +12,6 @@ public static class DefaultCommands
     public sealed class Handlers
     {
         public Action? NavigateToProjects { get; init; }
-        public Action? NavigateToDataset { get; init; }
-        public Action? NavigateToTraining { get; init; }
         public Action? NavigateToSetup { get; init; }
         public Action? RunRenderPending { get; init; }
         public Action? ExportSrt { get; init; }
@@ -36,8 +34,6 @@ public static class DefaultCommands
                 _ => { action?.Invoke(); return Task.CompletedTask; }));
 
         Nav("nav.projects", "Go to Projects", handlers.NavigateToProjects, "project", "home");
-        Nav("nav.dataset", "Go to Dataset", handlers.NavigateToDataset, "book", "text", "import");
-        Nav("nav.training", "Go to Training", handlers.NavigateToTraining, "train");
         Nav("nav.setup", "Go to Setup", handlers.NavigateToSetup, "settings", "config", "tts");
 
         registry.Register(new PaletteCommand(

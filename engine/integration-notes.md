@@ -35,9 +35,7 @@ On this machine all three are now installed (edge-tts 7.4.2, ffmpeg present).
   it picks a language-appropriate table voice (documented limitation).
 - `GET /tts/voices` — NEW additive helper: the voice mapping table for a
   future Setup UI.
-- `POST /lora/train`, `GET /lora/status/{id}`, `GET /lora/models` — unchanged
   in-memory stub (endpoints deliberately dormant per ROADMAP kill list:
-  3s zero-shot cloning made per-character LoRA stop paying rent).
 
 ### Failure policy (no silent quality change)
 

@@ -10,7 +10,7 @@
 #  - Checks python + fastapi/uvicorn/edge-tts; installs missing packages with
 #    `pip install --user` and reports what it did.
 #  - The router serves the C# Gateway contract: GET /health, POST /tts/speak,
-#    POST /tts/voice-design, GET /tts/voices, /lora/*. Default TTS backend is
+#    POST /tts/voice-design, GET /tts/voices. Default TTS backend is
 #    'edge' (env AN_NOVELIFY_TTS_BACKEND). Never falls back to a sine wave:
 #    if the backend cannot synthesize it returns 503 with an install_hint.
 
@@ -97,7 +97,7 @@ try {
     $busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
     if ($busy) {
         Write-Host "WARNING: port $Port is already in use (PID $($busy.OwningProcess -join ', '))." -ForegroundColor Yellow
-        Write-Host "         The app's SidecarUrl may already point at a running engine - reusing it for health check." -ForegroundColor Yellow
+        Write-Host "         An engine may already be running on this port - reusing it for health check." -ForegroundColor Yellow
     }
 } catch {
     # Get-NetTCPConnection unavailable on some SKUs; proceed anyway.
