@@ -32,7 +32,6 @@ These code paths compile but have **never been exercised against a live provider
 ## 3. Known gaps / Khiếm khuyết đã biết
 
 - **Release publish blocked by sibling in-flight edits (not by my scripts).** On 2026-12-22 the working tree had transient syntax/compile errors from parallel threads (`ResultComponent.cs` CS1003, `LlmScriptTranslator.cs` CS0103 `'bible'`). Both were mid-edit states; the publish script itself is correct (framework flag `-f net10.0-desktop` added after NETSDK1129). **Re-run `scripts\build-release.ps1` once the tree compiles.**
-- **Auto-cast / translation UI wiring pending siblings** — `AutoCaster.cs`, `LlmScriptTranslator.cs` exist in Gateway; the Setup/Editor UI hookup is owned by sibling threads and not yet merged.
 - **`.exe` apphost 0xC0000142** in non-interactive shells (documented since BUILD.txt); smoke test mitigates via dotnet-host fallback, but the shipped `.exe` should be double-click-verified on a normal desktop session.
 - **Solution file churn**: sibling threads add test projects (now 32 on disk) and the `.sln` lags; `scripts\run-all-tests.ps1` discovers projects from disk, so it is immune to sln conflicts.
 - **Machine is heavily loaded** (dozens of concurrent dotnet/python processes): a full publish takes 5–10+ minutes. Timeouts in CI wrappers should be set ≥ 15 min.
