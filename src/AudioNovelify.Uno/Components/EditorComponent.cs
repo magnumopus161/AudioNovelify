@@ -26,6 +26,8 @@ public sealed class EditorComponent : Component
 
         var (rows, setRows) = UseState(new List<ScriptRow>());
         var (unvoiced, setUnvoiced) = UseState<IReadOnlyList<string>>([]);
+        var (playingId, setPlayingId) = UseState(0);
+        var playerRef = UseRef<PlayerService?>(null);
         var (characters, setCharacters) = UseState(new List<CharacterRow>());
         var (done, setDone) = UseState(0);
         var (total, setTotal) = UseState(0);
@@ -109,6 +111,58 @@ public sealed class EditorComponent : Component
             catch (Exception ex)
             {
                 System.Diagnostics.Trace.TraceWarning($"Take history load failed: {ex.Message}");
+            }
+        }
+
+        // The player keeps its file open, so it is released before anything re-renders a chunk
+        // and when the page is left.
+        void ReleasePlayer()
+        {
+            playerRef.Current?.Dispose();
+            playerRef.Current = null;
+            setPlayingId(0);
+        }
+
+        UseEffect(() => () =>
+        {
+            playerRef.Current?.Dispose();
+            playerRef.Current = null;
+        }, [project.Id]);
+
+        async Task ToggleListenAsync(ScriptRow row)
+        {
+            var stopping = playingId == row.Id;
+            ReleasePlayer();
+            if (stopping)
+                return;
+
+            try
+            {
+                // The same audio that merge and export would use: the active take, else the raw render.
+                var source = await AudioSourcePlanner.ResolveAsync(
+                    [row], services.ProjectWavDir(project.Id), services.Takes.ResolveActiveWavPathAsync);
+                if (source.Pairs.Count == 0)
+                {
+                    setStatus($"Chunk {row.Id} has no audio file yet. Render it first.");
+                    return;
+                }
+
+                ReleasePlayer();
+                var player = new PlayerService();
+                playerRef.Current = player;
+                player.Open(source.Pairs[0].Wav);
+                player.StateChanged += state =>
+                {
+                    if (state is not (PlayerState.Playing or PlayerState.Paused))
+                        setPlayingId(0);
+                };
+                player.Play();
+                setPlayingId(row.Id);
+            }
+            catch (Exception ex)
+            {
+                ReleasePlayer();
+                setStatus($"Playback failed: {ex.Message}");
             }
         }
 
@@ -552,7 +606,7 @@ public sealed class EditorComponent : Component
             Button("Redo", () => _ = UndoOrRedoAsync(true)).SecondaryButton().IsEnabled(services.Undo.CanRedoFor(project.Id) && !isRendering),
             isRendering
                 ? Button("Cancel Render", CancelRender).DangerButton()
-                : Button("Render Pending", () => _ = RequestRenderAsync()).PrimaryButton());
+                : Button("Render Pending", () => { ReleasePlayer(); _ = RequestRenderAsync(); }).PrimaryButton());
 
         var doneCount = rows.Count(r => r.Status == "done");
         var pendingCount = rows.Count(r => r.Status == "pending");
@@ -649,7 +703,12 @@ public sealed class EditorComponent : Component
                                 .SecondaryButton()
                                 .IsEnabled(!isRendering && editingId != r.Id)
                                 .VAlign(VerticalAlignment.Center)),
-                            (GridSize.Auto, Button("Re-render", () => _ = RerenderTakeAsync(r))
+                            (GridSize.Auto, Button(playingId == r.Id ? "Stop" : "Listen", () => _ = ToggleListenAsync(r))
+                                .SecondaryButton()
+                                .AutomationName($"{(playingId == r.Id ? "Stop" : "Listen to")} chunk {r.Id}")
+                                .IsEnabled(r.Status == "done" && !isRerendering)
+                                .VAlign(VerticalAlignment.Center)),
+                            (GridSize.Auto, Button("Re-render", () => { ReleasePlayer(); _ = RerenderTakeAsync(r); })
                                 .SecondaryButton()
                                 .IsEnabled(!isRerendering)
                                 .VAlign(VerticalAlignment.Center)))

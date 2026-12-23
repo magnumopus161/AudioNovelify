@@ -450,7 +450,7 @@ public sealed class PlayerService : IDisposable
 
 /// <summary>
 /// NAudio-backed playback backend (NAudio 3.x, WASAPI shared mode).
-/// Chain: WaveFileReader -> ToSampleProvider -> SpeedSampleProvider ->
+/// Chain (rebuilt per file): WaveFileReader -> ToSampleProvider -> SpeedSampleProvider ->
 /// VolumeSampleProvider -> SampleToWaveProvider16 -> WasapiOut.
 /// Speed is a time-scale resample (the chain consumes source frames at
 /// speed x, so 1.25x drains the file 25% faster with pitch following the
@@ -463,24 +463,17 @@ public sealed class NAudioPlayerBackend : IPlayerBackend
     private const int LatencyMs = 200;
 
     private readonly SpeedSampleProvider _speed = new();
-    private readonly NAudio.Wave.SampleProviders.VolumeSampleProvider _volume;
-    private readonly NAudio.Wave.SampleProviders.SampleToWaveProvider16 _converter;
+    private NAudio.Wave.SampleProviders.VolumeSampleProvider? _volume;
+    private float _level = 1f;
     private NAudio.Wave.WaveFileReader? _reader;
     private NAudio.Wave.WasapiOut? _out;
-
-    public NAudioPlayerBackend()
-    {
-        // Chain built once; Open() only swaps the reader in and out.
-        _volume = new NAudio.Wave.SampleProviders.VolumeSampleProvider(_speed);
-        _converter = new NAudio.Wave.SampleProviders.SampleToWaveProvider16(_volume);
-    }
 
     public event Action? PlaybackEnded;
 
     public long DurationMs => WallClockMs(_reader?.SampleCount ?? 0);
 
     /// <summary>Wall-clock position of the next source sample to be played (ms).</summary>
-    public long PositionMs => WallClockMs(_reader?.Position ?? 0);
+    public long PositionMs => _reader is null ? 0 : WallClockMs(_reader.Position / _reader.BlockAlign);
 
     public void Open(string wavPath)
     {
@@ -489,12 +482,15 @@ public sealed class NAudioPlayerBackend : IPlayerBackend
 
         _speed.Source = null;
         var reader = new NAudio.Wave.WaveFileReader(wavPath);
-        _speed.Source = new NAudio.Wave.SampleProviders.WaveToSampleProvider(reader);
+        _speed.Source = NAudio.Wave.WaveExtensionMethods.ToSampleProvider(reader);
         _reader = reader;
+
+        // Built per file: the converter fixes sample rate and channels at construction.
+        _volume = new NAudio.Wave.SampleProviders.VolumeSampleProvider(_speed) { Volume = _level };
 
         _out = new NAudio.Wave.WasapiOut(
             NAudio.CoreAudioApi.AudioClientShareMode.Shared, useEventSync: true, latency: LatencyMs);
-        _out.Init(_converter);
+        _out.Init(new NAudio.Wave.SampleProviders.SampleToWaveProvider16(_volume));
         _out.PlaybackStopped += OnBackendPlaybackStopped;
     }
 
@@ -515,11 +511,14 @@ public sealed class NAudioPlayerBackend : IPlayerBackend
         // Wall-clock ms -> source frames: position x speed, clamped to the file.
         var wall = Math.Clamp(positionMs, 0, WallClockMs(_reader.SampleCount));
         var frames = (long)(wall * _speed.Rate) * _reader.WaveFormat.SampleRate / 1000;
-        _reader.Position = Math.Min(frames, _reader.Length);
+        _reader.Position = Math.Min(frames * _reader.BlockAlign, _reader.Length);
     }
 
-    public void SetVolume(double volume) =>
-        _volume.Volume = (float)Math.Clamp(volume, 0.0, 1.0);
+    public void SetVolume(double volume)
+    {
+        _level = (float)Math.Clamp(volume, 0.0, 1.0);
+        _volume?.Volume = _level;
+    }
 
     public void SetSpeed(double speed)
     {
