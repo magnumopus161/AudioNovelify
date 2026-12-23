@@ -230,6 +230,21 @@ public sealed class AnnotationWiringTests
         Assert.Equal(1, result.FailedSectionCount);
     }
 
+    [Fact]
+    public async Task Reannotating_an_unchanged_book_is_served_from_the_cache()
+    {
+        var fake = new FakeLlm((_, _) => SimpleSceneJson("Minh waited."));
+        var book = "Chapter 1\nMinh waited.\n";
+
+        await new SectionAnnotationRunner(fake).AnnotateAsync(book, "sys", null, null, useFullLlm: true);
+        var again = await new SectionAnnotationRunner(fake).AnnotateAsync(book, "sys", null, null, useFullLlm: true);
+        Assert.Single(fake.Prompts);
+        Assert.Single(again.Chunks);
+
+        await new SectionAnnotationRunner(fake).AnnotateAsync(book, "other", null, null, useFullLlm: true);
+        Assert.Equal(2, fake.Prompts.Count);
+    }
+
     // ---------- Scene cue sidecar ----------
 
     [Fact]

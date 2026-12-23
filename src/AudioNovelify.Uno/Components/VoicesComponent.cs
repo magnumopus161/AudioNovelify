@@ -540,6 +540,7 @@ public sealed class VoicesComponent : Component
             VStack(16,
                 addPanel,
                 packPanel,
+                Component<PronunciationPanel>().WithKey($"pronunciation-{project.Id}"),
                 StudioUI.Columns(8,
                     (GridSize.Star(1), StudioUI.SectionTitle("Cast & Voice Assignments")),
                     (GridSize.Auto, lintBadge),

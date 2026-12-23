@@ -17,6 +17,12 @@ public sealed class BatchRenderer
     private Func<IRenderProgress, int, string, int, int, Task>? _reportOverride;
 
     /// <summary>
+    /// Series/project pronunciation dictionaries applied to the text sent to TTS.
+    /// The stored script row keeps its original text.
+    /// </summary>
+    public PronunciationDictionaryStore? Pronunciations { get; init; }
+
+    /// <summary>
     /// Test seam replacing the progress-report call; the renderer awaits its returned task.
     /// </summary>
     internal void SetReportOverride(Func<IRenderProgress, int, string, int, int, Task> report)
@@ -125,6 +131,9 @@ public sealed class BatchRenderer
         if (rows.Count == 0)
             return;
 
+        var projectId = job.ProjectId ?? rows[0].ProjectId;
+        var pronunciation = Pronunciations?.LoadEffective(projectId, await LoadSeriesIdAsync(projectId, ct));
+
         var ordered = rows.OrderBy(r => r.Text.Length).ToList();
         var lens = ordered.Select(r => r.Text.Length).ToArray();
         var voiceResolver = new CharacterVoiceResolverInstance(profiles, job.Options.Voice);
@@ -174,6 +183,9 @@ public sealed class BatchRenderer
                     var seedHint = chunkOptions.TakeSeed
                         ?? EmotionProsodyMapper.ComputeSeedHint(
                             chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity);
+
+                    // After the seed, so editing the dictionary does not reshuffle takes.
+                    chunk = PronunciationHints.ApplyToChunk(chunk, pronunciation);
 
                     byte[] wav;
                     var cacheKey = ComputeChunkContentKey(
@@ -250,6 +262,28 @@ public sealed class BatchRenderer
 
         await Task.WhenAll(tasks);
         ct.ThrowIfCancellationRequested();
+    }
+
+    private async Task<int?> LoadSeriesIdAsync(int? projectId, CancellationToken ct)
+    {
+        if (Pronunciations is null || projectId is not int pid)
+            return null;
+
+        if (_dbFactory is not null)
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            return await db.Projects.Where(p => p.Id == pid).Select(p => p.SeriesId).FirstOrDefaultAsync(ct);
+        }
+
+        await _sharedDbLock.WaitAsync(ct);
+        try
+        {
+            return await _sharedDb!.Projects.Where(p => p.Id == pid).Select(p => p.SeriesId).FirstOrDefaultAsync(ct);
+        }
+        finally
+        {
+            _sharedDbLock.Release();
+        }
     }
 
     private async Task<(List<ChunkSnapshot> Rows, IReadOnlyList<CharacterVoiceProfile> Profiles)> LoadJobDataAsync(
