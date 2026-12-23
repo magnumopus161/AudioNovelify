@@ -14,12 +14,13 @@ public sealed class AudioNovelifyApp : Component
         ("Dataset", "Library", "dataset"),
         ("Training", "Play", "training"),
         ("Setup", "Setting", "setup"),
+        ("Getting started", "Help", "welcome"),
     ];
 
     public override Element Render()
     {
         var services = AppServices.Current;
-        var (selectedTag, setSelectedTag) = UseState("projects");
+        var (selectedTag, setSelectedTag) = UseState(OnboardingComponent.StartTag(services));
         var (ttsStatus, setTtsStatus) = UseState(services.Host.TtsStatus);
         var (isDark, setIsDark) = UseState(true);
         var (pendingCreateProject, setPendingCreateProject) = UseState(false);
@@ -156,6 +157,8 @@ public sealed class AudioNovelifyApp : Component
             "dataset" => Component<DatasetComponent>(),
             "training" => Component<TrainingComponent>(),
             "setup" => Component<SetupComponent>(),
+            "welcome" => Component<OnboardingComponent>(),
+            "translate" => ProjectScoped("translate", () => Component<TranslateComponent>()),
             _ => Component<ProjectsComponent>(),
         };
 
@@ -180,6 +183,7 @@ public sealed class AudioNovelifyApp : Component
             ("Script", "Document", "script", activeSummary is { ScriptCount: > 0 } ? activeSummary.ScriptCount.ToString() : null),
             ("Characters & Voices", "People", "voices", activeSummary is { CharacterCount: > 0 } ? activeSummary.CharacterCount.ToString() : null),
             ("Voice Designer", "Microphone", "designer", null),
+            ("Translate", "Globe", "translate", null),
             ("Editor", "Edit", "editor", activeSummary is { ScriptCount: > 0 } ? $"{activeSummary.RenderedCount}/{activeSummary.ScriptCount}" : null),
             ("Result", "Save", "result", null),
             ("Episode", "Play", "episode", null),

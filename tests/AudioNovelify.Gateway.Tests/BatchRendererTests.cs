@@ -54,6 +54,47 @@ public sealed class BatchRendererTests
     }
 
     [Fact]
+    public async Task RenderPendingAsync_sends_pronunciations_to_tts_and_keeps_row_text()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "audionovelify-pron-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var options = new DbContextOptionsBuilder<NovelDbContext>()
+                .UseSqlite($"Data Source={Path.Combine(tempDir, "novel.db")};Pooling=False")
+                .Options;
+            var factory = new SimpleDbContextFactory(options);
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var store = new ProjectStore(factory);
+            var project = await store.CreateProjectAsync("Book", "");
+            var rows = await store.ReplaceScriptAsync(project.Id,
+                [new ScriptChunk(0, "NARRATOR", "Siobhan left.", "neutral", 0.5, "", "pending")]);
+
+            var dictionaries = new PronunciationDictionaryStore(Path.Combine(tempDir, "pronunciation"));
+            dictionaries.SaveProject(project.Id,
+                new PronunciationDictionary([new PronunciationEntry("Siobhan", "shiv-AWN")]));
+
+            var handler = new RecordingTtsHandler();
+            var renderer = new BatchRenderer(
+                new TtsGateway(new HttpClient(handler), "http://127.0.0.1:4200"), factory, tempDir)
+            {
+                Pronunciations = dictionaries,
+            };
+            await renderer.RenderPendingAsync(
+                new RenderJob(rows.Select(r => r.Id).ToList(),
+                    new TtsOptions("local", "auto", "English", "v", null), ProjectId: project.Id),
+                new ProgressSpy());
+
+            Assert.Equal("shiv-AWN left.", Assert.Single(handler.Requests).Text);
+            Assert.Equal("Siobhan left.", Assert.Single(await store.GetScriptRowsAsync(project.Id)).Text);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SubBatch_sorts_by_length_and_respects_min_size()
     {
         var lens = new[] { 100, 5, 50, 7 };

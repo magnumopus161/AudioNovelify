@@ -234,6 +234,8 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                     Instruct = c.Instruct,
                     Status = "pending",
                     PauseAfterMs = c.PauseAfterMs,
+                    Lang = c.Lang,
+                    TranslationOf = c.TranslationOf,
                 };
                 db.ScriptRows.Add(added);
             }

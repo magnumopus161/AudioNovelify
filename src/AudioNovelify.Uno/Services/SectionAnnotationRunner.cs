@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using AudioNovelify.AnnotationStudio;
 using AudioNovelify.AnnotationStudio.Parsing;
@@ -23,6 +24,9 @@ public sealed record AnnotationAttributionStats(
     int EscalatedLineCount,
     int LlmCallCount)
 {
+    /// <summary>Long lines the deduper saw repeated within a section. Reported, never removed.</summary>
+    public int PossibleDuplicateLineCount { get; init; }
+
     public int TotalLineCount => DeterministicLineCount + EscalatedLineCount;
 
     /// <summary>True when attribution-first routing was used for this run.</summary>
@@ -30,7 +34,10 @@ public sealed record AnnotationAttributionStats(
 
     /// <summary>One-line status note for the UI/log ("Attribution: 42 deterministic, 8 LLM").</summary>
     public string ToStatusNote() =>
-        $"Attribution: {DeterministicLineCount} deterministic, {EscalatedLineCount} escalated to LLM ({LlmCallCount} call(s)).";
+        $"Attribution: {DeterministicLineCount} deterministic, {EscalatedLineCount} escalated to LLM ({LlmCallCount} call(s))."
+        + (PossibleDuplicateLineCount > 0
+            ? $" {PossibleDuplicateLineCount} possible duplicate line(s): check the source text."
+            : "");
 }
 
 /// <summary>Result of a full book annotation run.</summary>
@@ -87,6 +94,49 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
     public const string FallbackChunkText = "[annotation unavailable for this scene]";
 
     private readonly ILlmCompletionClient _client = client;
+
+    // Shorter repeats ("Yes.", "What?") are ordinary dialogue.
+    private const int MinDuplicateLength = 40;
+
+    // One in-memory cache per LLM client, so it outlives the per-run runner.
+    private static readonly ConditionalWeakTable<ILlmCompletionClient, AnnotationCache> Caches = new();
+
+    /// <summary>
+    /// One LLM call plus parse, served from the content-addressed cache when the
+    /// same prompts and model were answered before. Only accepted replies are
+    /// cached, so a malformed one is retried against the model.
+    /// </summary>
+    private async Task<SceneAnnotation?> CompleteAndParseAsync(
+        string systemPrompt,
+        string userPrompt,
+        int sectionIndex,
+        Func<SceneAnnotation, bool> accept,
+        CancellationToken ct)
+    {
+        var cache = Caches.GetValue(_client, _ => new AnnotationCache());
+        var key = new AnnotationCacheKey(
+            systemPrompt + "\u001f" + userPrompt,
+            sectionIndex,
+            (_client as LlmGateway)?.ModelIdentity ?? "");
+
+        var cached = cache.TryGet(key, out var raw);
+        if (!cached)
+            raw = await _client.CompleteAsync(systemPrompt, userPrompt, temperature: 0.7, ct);
+
+        try
+        {
+            var annotation = AnnotationPromptBuilder.TryParse(raw, sectionIndex);
+            if (!accept(annotation))
+                return null;
+            if (!cached)
+                cache.Set(key, raw);
+            return annotation;
+        }
+        catch (InvalidOperationException)
+        {
+            return null; // Malformed model output: the caller retries, then degrades.
+        }
+    }
 
     public SectionAnnotationRunner WithPromptBuilder(
         Func<NovelSection, string, string?, SceneSummaryAccumulator, string> promptBuilder)
@@ -194,6 +244,7 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
         var deterministicLines = 0;
         var escalatedLines = 0;
         var llmCalls = 0;
+        var duplicateLines = 0;
 
         for (var i = 0; i < sections.Count; i++)
         {
@@ -211,6 +262,9 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
             else
             {
                 var parsed = Parser(section);
+                var deduped = new RowDeduper().Dedupe(parsed);
+                duplicateLines += deduped.Merged.Concat(deduped.Flagged)
+                    .Count(l => RowDeduper.Normalize(l.Text).Length >= MinDuplicateLength);
                 var gate = EscalationGate.Split(parsed);
                 (ann, ok) = await AnnotateSectionAttributionFirstAsync(
                     section, systemPrompt, customPromptPreamble, acc, gate, ct);
@@ -253,7 +307,10 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
 
         var result = new AnnotationRunResult(chunks, cues, sections.Count, failedSections, false)
         {
-            Stats = new AnnotationAttributionStats(deterministicLines, escalatedLines, llmCalls),
+            Stats = new AnnotationAttributionStats(deterministicLines, escalatedLines, llmCalls)
+            {
+                PossibleDuplicateLineCount = duplicateLines,
+            },
         };
         return new AnnotationRunState(result, acc);
     }
@@ -275,15 +332,8 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var raw = await _client.CompleteAsync(systemPrompt, userPrompt, temperature: 0.7, ct);
-            try
-            {
-                return (AnnotationPromptBuilder.TryParse(raw, section.Index), true);
-            }
-            catch (InvalidOperationException)
-            {
-                // Malformed model output: retry once, then degrade this scene only.
-            }
+            if (await CompleteAndParseAsync(systemPrompt, userPrompt, section.Index, _ => true, ct) is { } ann)
+                return (ann, true);
         }
 
         return (FallbackAnnotation(section), false);
@@ -327,21 +377,12 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var raw = await _client.CompleteAsync(systemPrompt, userPrompt, temperature: 0.7, ct);
-            try
+            if (await CompleteAndParseAsync(systemPrompt, userPrompt, section.Index, a => a.Chunks.Count > 0, ct) is { } ann)
             {
-                var ann = AnnotationPromptBuilder.TryParse(raw, section.Index);
-                if (ann.Chunks.Count > 0)
-                {
-                    // Corrections replace the escalated draft lines in the order the
-                    // model returned them; the confident lines are untouched.
-                    var merged = settled.Concat(ann.Chunks).ToList();
-                    return (new SceneAnnotation(section.Index, merged, ann.Scene, ann.Summary), true);
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                // Malformed model output: retry once, then keep the drafts.
+                // Corrections replace the escalated draft lines in the order the
+                // model returned them; the confident lines are untouched.
+                var merged = settled.Concat(ann.Chunks).ToList();
+                return (new SceneAnnotation(section.Index, merged, ann.Scene, ann.Summary), true);
             }
         }
 

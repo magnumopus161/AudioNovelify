@@ -275,7 +275,8 @@ public sealed class EpisodeRunner
                 new NoOpAnnotateStage()),
             new SilentStage(PipelineStage.Cast, new NoOpCastStage()),
             options.Stages.Tts
-                ? new EpisodeTtsStage(_dbFactory, _config, _queue, wavDir, options, projectId)
+                ? new EpisodeTtsStage(_dbFactory, _config, _queue, wavDir, options, projectId,
+                    new AudioNovelify.Core.PronunciationDictionaryStore(Path.Combine(_dataDir, "pronunciation")))
                 : new SilentStage(PipelineStage.Tts, new SkippedTtsStage()),
             Pick(options.Stages.Mix,
                 new MixStage(_dbFactory, _projects, wavDir, outputs, _moodLibraryResolver),
@@ -424,6 +425,7 @@ public sealed class EpisodeRunner
         private readonly string _wavDir;
         private readonly EpisodeRunOptions _options;
         private readonly int _projectId;
+        private readonly AudioNovelify.Core.PronunciationDictionaryStore _pronunciations;
 
         public EpisodeTtsStage(
             IDbContextFactory<NovelDbContext> dbFactory,
@@ -431,8 +433,10 @@ public sealed class EpisodeRunner
             RenderQueue? queue,
             string wavDir,
             EpisodeRunOptions options,
-            int projectId)
+            int projectId,
+            AudioNovelify.Core.PronunciationDictionaryStore pronunciations)
         {
+            _pronunciations = pronunciations;
             _dbFactory = dbFactory;
             _config = config;
             _queue = queue;
@@ -486,7 +490,10 @@ public sealed class EpisodeRunner
                     _config.TtsBaseUrl, _config.TtsApiKey, _config.TtsModel, _config.Voice));
                 var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var job = new RenderJob(chunkIds, ttsOptions, ProjectId: context.ProjectId, WavDir: _wavDir, Completion: completion);
-                var renderer = new BatchRenderer(tts, _dbFactory, _wavDir);
+                var renderer = new BatchRenderer(tts, _dbFactory, _wavDir)
+                {
+                    Pronunciations = _pronunciations,
+                };
                 await renderer.RenderPendingAsync(job, new SilentRenderProgress(), maxWorkers: 4, ct: ct);
                 completion.TrySetResult(true);
                 return PipelineStageOutcome.Success;

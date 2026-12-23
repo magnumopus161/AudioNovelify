@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.SoundStage;
@@ -167,6 +168,8 @@ public sealed class AppServices : IAsyncDisposable
         }
     }
 
+    public PronunciationDictionaryStore Pronunciations => new(Path.Combine(DataDir, "pronunciation"));
+
     public string ProjectWavDir(int projectId) => StoragePaths.ProjectWavDir(ProjectsDir, projectId);
 
     public string ProjectVoicesDir(int projectId) => StoragePaths.ProjectVoicesDir(ProjectsDir, projectId);
@@ -272,7 +275,10 @@ public sealed class AppServices : IAsyncDisposable
             ? "http://127.0.0.1:4200"
             : storage.Config.SidecarUrl.Trim();
         var lora = new LoraGateway(http, sidecarUrl);
-        var renderer = new BatchRenderer(tts, storage.DbFactory, wavDir);
+        var renderer = new BatchRenderer(tts, storage.DbFactory, wavDir)
+        {
+            Pronunciations = new(Path.Combine(storage.DataDir, "pronunciation")),
+        };
         var host = new AppHost(tts, getTtsSettings, queue, renderer, jobs, progress, storage.DataDir, storage.StorageWarning);
 
         // SoundStage: mixer with a per-mix lazily loaded mood library so manifest

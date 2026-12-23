@@ -58,6 +58,16 @@ public sealed class LlmGateway : ILlmCompletionClient
         _toolResolver = toolResolver ?? ResolveToolExecutable;
     }
 
+    /// <summary>Provider, endpoint and model currently configured; part of annotation cache keys.</summary>
+    public string ModelIdentity
+    {
+        get
+        {
+            var s = _getSettings();
+            return $"{s.Provider}|{s.BaseUrl}|{s.Model}";
+        }
+    }
+
     /// <inheritdoc />
     public Task<string> CompleteAsync(
         string systemPrompt,
