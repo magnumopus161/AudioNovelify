@@ -58,7 +58,7 @@ public sealed class AudioMixer
     /// float master buffer with ducking applied to the BGM bed.
     /// Missing voice files are skipped with a warning, never thrown.
     /// </summary>
-    public void Mix(IReadOnlyList<VoiceTrack> tracks, string outputWavPath)
+    public void Mix(IReadOnlyList<VoiceTrack> tracks, string outputWavPath, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tracks);
         if (string.IsNullOrWhiteSpace(outputWavPath))
@@ -72,6 +72,7 @@ public sealed class AudioMixer
         var spans = new List<(int StartMs, int EndMs)>();
         foreach (var track in tracks)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var samples = ReadNormalizedMono(track.WavPath);
             if (samples is null)
                 continue; // missing/unreadable file: skip gracefully
@@ -87,6 +88,7 @@ public sealed class AudioMixer
         AddAmbience(master, tracks, totalSamples);
         AddSfx(master, tracks);
 
+        cancellationToken.ThrowIfCancellationRequested();
         SoftLimit(master);
         WriteWav(outputWavPath, master);
     }

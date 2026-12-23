@@ -17,7 +17,8 @@ public static class AudiobookExporter
         string mergedWav,
         IReadOnlyList<(string Title, TimeSpan Start)> chapters,
         string outputM4b,
-        TimeSpan? totalDuration = null)
+        TimeSpan? totalDuration = null,
+        CancellationToken cancellationToken = default)
     {
         var ordered = chapters
             .Select((c, i) => (c.Title, c.Start, Index: i))
@@ -49,9 +50,10 @@ public static class AudiobookExporter
             $".ffmeta-{Guid.NewGuid():N}.tmp");
         try
         {
-            await File.WriteAllTextAsync(metaPath, sb.ToString());
+            await File.WriteAllTextAsync(metaPath, sb.ToString(), cancellationToken);
             await FFMpegArguments.FromFileInput(mergedWav).AddFileInput(metaPath)
-                .OutputToFile(outputM4b, true, o => o.WithAudioCodec("aac")).ProcessAsynchronously();
+                .OutputToFile(outputM4b, true, o => o.WithAudioCodec("aac"))
+                .CancellableThrough(cancellationToken).ProcessAsynchronously();
         }
         finally
         {
@@ -129,7 +131,8 @@ public static class AudiobookExporter
     public static void WriteAudacityPackage(
         IReadOnlyDictionary<string, string> speakerToWav,
         IReadOnlyList<(string Speaker, int StartMs, string Label)> labels,
-        string outputZip)
+        string outputZip,
+        CancellationToken cancellationToken = default)
     {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -141,6 +144,7 @@ public static class AudiobookExporter
 
             foreach (var (speaker, wav) in speakerToWav)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var baseName = SanitizeFileName(speaker);
                 var name = DedupeFileName(baseName, usedNames);
                 usedNames.Add(name);
@@ -173,6 +177,7 @@ public static class AudiobookExporter
 
             File.WriteAllLines(Path.Combine(dir, "labels.txt"), labelLines);
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (File.Exists(outputZip))
                 File.Delete(outputZip);
             System.IO.Compression.ZipFile.CreateFromDirectory(dir, outputZip);

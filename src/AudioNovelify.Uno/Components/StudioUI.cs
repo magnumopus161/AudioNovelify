@@ -1,6 +1,7 @@
 using AudioNovelify.Infrastructure;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Reactor.Layout;
 using Microsoft.UI.Xaml;
 using static Microsoft.UI.Reactor.Factories;
 using WinUI = Microsoft.UI.Xaml.Controls;
@@ -59,6 +60,17 @@ internal static class StudioUI
             HorizontalScrollMode = WinUI.ScrollMode.Disabled,
             HorizontalScrollBarVisibility = WinUI.ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = WinUI.ScrollBarVisibility.Auto,
+        };
+
+    /// <summary>
+    /// Lays children out in a row that wraps onto new lines when space runs out.
+    /// </summary>
+    public static FlexElement Wrap(double columnGap, double rowGap, params Element[] children) =>
+        FlexRow(children) with
+        {
+            Wrap = FlexWrap.Wrap,
+            ColumnGap = columnGap,
+            RowGap = rowGap,
         };
 
     /// <summary>
@@ -121,9 +133,11 @@ internal static class StudioUI
 
         var headerRow = actions is null
             ? headerStack
-            : Columns(16,
-                (GridSize.Star(1), headerStack),
-                (GridSize.Auto, actions.VAlign(VerticalAlignment.Center)));
+            // Actions sit beside the title while both fit and wrap below it otherwise,
+            // so a long action bar can never squeeze the subtitle into a sliver.
+            : Wrap(16, 10,
+                headerStack.Flex(grow: 1, shrink: 1, basis: 360),
+                actions.Flex(shrink: 1)) with { AlignItems = FlexAlign.Center };
 
         var headerBar = Border(
                 VStack(0,
@@ -190,7 +204,7 @@ internal static class StudioUI
             crumbItems.Add(Badge($"{summary.ScriptCount} chunks · {summary.CharacterCount} chars · {summary.RenderedCount} rendered"));
         }
 
-        var contextStrip = HStack(8, crumbItems.ToArray());
+        var contextStrip = Wrap(8, 6, crumbItems.ToArray()) with { AlignItems = FlexAlign.Center };
         return WorkspacePage(sectionTitle, subtitle, actions, status, body, scrollableBody, maxWidth, contextStrip);
     }
 
