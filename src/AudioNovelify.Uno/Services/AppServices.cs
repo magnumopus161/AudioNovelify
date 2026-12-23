@@ -236,7 +236,7 @@ public sealed class AppServices : IAsyncDisposable
         var designedVoicesDir = Path.Combine(storage.DataDir, "designed_voices");
         var datasetsDir = Path.Combine(storage.DataDir, "datasets");
         var bgmLibraryDir = string.IsNullOrWhiteSpace(storage.Config.BgmLibraryDir)
-            ? StoragePaths.DefaultDataDir("bgm-library")
+            ? Path.Combine(storage.DataDir, "bgm-library")
             : storage.Config.BgmLibraryDir.Trim();
         var sceneImagesDir = string.IsNullOrWhiteSpace(storage.Config.SceneImagesDir)
             ? Path.Combine(projectsDir, "scene-images")
@@ -353,8 +353,22 @@ public sealed class AppServices : IAsyncDisposable
         }
     }
 
+    /// <summary>Environment variable that replaces the data directory (used by UI tests).</summary>
+    public const string DataDirEnvironmentVariable = "AUDIONOVELIFY_DATA_DIR";
+
     private static InitializedStorage InitializeStorageOrFallback()
     {
+        // An explicit override is all-or-nothing: falling back to a shared
+        // directory would silently break the caller's isolation.
+        var overrideDir = Environment.GetEnvironmentVariable(DataDirEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(overrideDir))
+        {
+            var dir = Path.GetFullPath(overrideDir.Trim());
+            return TryInitializeStorage(dir, sourceCopyDir: null, warning: null, out var overrideFailure)
+                ?? throw new InvalidOperationException(
+                    $"Unable to initialize storage at {DataDirEnvironmentVariable}='{dir}'.", overrideFailure);
+        }
+
         var primaryDataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "AudioNovelify");

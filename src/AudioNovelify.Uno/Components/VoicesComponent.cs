@@ -310,7 +310,7 @@ public sealed class VoicesComponent : Component
 
         // ---------- Voice packs (M3 cast-packs F1/F2) ----------
 
-        var packStore = new VoicePackStore(StoragePaths.DefaultDataDir(VoicePackStore.PacksSubfolder));
+        var packStore = new VoicePackStore(Path.Combine(services.DataDir, VoicePackStore.PacksSubfolder));
 
         Task ImportPackAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Importing voice pack...", async () =>
