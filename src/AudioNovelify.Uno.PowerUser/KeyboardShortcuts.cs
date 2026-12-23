@@ -116,6 +116,12 @@ public sealed class KeyboardShortcutService
         // drive the palette, everything else falls through to the query box.
         if (_palette.State == PaletteState.Open)
         {
+            if (ctrl && normalized == "k")
+            {
+                _palette.Close();
+                return ShortcutOutcome.Handled;
+            }
+
             switch (normalized)
             {
                 case "escape":

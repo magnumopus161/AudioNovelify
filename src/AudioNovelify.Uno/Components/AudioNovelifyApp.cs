@@ -1,4 +1,6 @@
 using AudioNovelify.Infrastructure;
+using AudioNovelify.Uno.PowerUser;
+using AudioNovelify.Uno.PowerUser.UI;
 using AudioNovelify.Uno.Services;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
@@ -14,6 +16,7 @@ public sealed class AudioNovelifyApp : Component
         ("Dataset", "Library", "dataset"),
         ("Training", "Play", "training"),
         ("Setup", "Setting", "setup"),
+        ("Logs", "List", "logs"),
     ];
 
     public override Element Render()
@@ -29,6 +32,35 @@ public sealed class AudioNovelifyApp : Component
         var (activeProject, setActiveProject) = UseState<ProjectRow?>(null);
         var (refreshTick, setRefreshTick) = UseState(0);
         var refreshRef = UseRef(0);
+
+        // Command palette + shortcuts. The controller lives as long as the shell.
+        var powerUserRef = UseRef<PowerUserController?>(null);
+        var powerUser = powerUserRef.Current ??= new PowerUserController();
+        var (_, setPaletteTick) = UseState(0);
+        var paletteTickRef = UseRef(0);
+        var (showShortcuts, setShowShortcuts) = UseState(false);
+        var isDarkRef = UseRef(true);
+        isDarkRef.Current = isDark;
+        var keysAttachedRef = UseRef(false);
+
+        void RerenderPalette() => setPaletteTick(++paletteTickRef.Current);
+
+        UseEffect(() =>
+        {
+            powerUser.StateChanged += RerenderPalette;
+            PowerUserCommands.Register(
+                powerUser,
+                navigate: tag => setSelectedTag(tag),
+                createProject: () =>
+                {
+                    setPendingCreateProject(true);
+                    setSelectedTag("projects");
+                },
+                toggleTheme: () => setIsDark(!isDarkRef.Current),
+                showShortcuts: () => setShowShortcuts(true),
+                save: () => _ = services.SaveConfigAsync());
+            return () => powerUser.StateChanged -= RerenderPalette;
+        }, []);
 
         UseEffect(() =>
         {
@@ -153,6 +185,9 @@ public sealed class AudioNovelifyApp : Component
             "result" => ProjectScoped("result", () => Component<ResultComponent>()),
             "episode" => ProjectScoped("episode", () => Component<EpisodeComponent>()),
             "player" => ProjectScoped("player", () => Component<PlayerComponent>()),
+            "dashboard" => ProjectScoped("dashboard", () => Component<DashboardComponent>()),
+            "timeline" => ProjectScoped("timeline", () => Component<TimelineComponent>()),
+            "logs" => Component<LogsComponent>(),
             "dataset" => Component<DatasetComponent>(),
             "training" => Component<TrainingComponent>(),
             "setup" => Component<SetupComponent>(),
@@ -177,10 +212,12 @@ public sealed class AudioNovelifyApp : Component
 
         var projectNavItems = new (string Label, string Icon, string Tag, string? Badge)[]
         {
+            ("Dashboard", "ViewAll", "dashboard", null),
             ("Script", "Document", "script", activeSummary is { ScriptCount: > 0 } ? activeSummary.ScriptCount.ToString() : null),
             ("Characters & Voices", "People", "voices", activeSummary is { CharacterCount: > 0 } ? activeSummary.CharacterCount.ToString() : null),
             ("Voice Designer", "Microphone", "designer", null),
             ("Editor", "Edit", "editor", activeSummary is { ScriptCount: > 0 } ? $"{activeSummary.RenderedCount}/{activeSummary.ScriptCount}" : null),
+            ("Timeline", "Clock", "timeline", null),
             ("Result", "Save", "result", null),
             ("Episode", "Play", "episode", null),
             ("Player", "Audio", "player", null),
@@ -190,7 +227,7 @@ public sealed class AudioNovelifyApp : Component
         {
             StudioUI.Columns(6,
                 (GridSize.Star(1), StudioUI.FieldLabel("PROJECT WORKSPACE").VAlign(VerticalAlignment.Center)),
-                (GridSize.Auto, Button("+ New", OpenCreateProject).GhostButton().Padding(8, 3))),
+                (GridSize.Auto, Button("+ New", OpenCreateProject).AutomationName("New project").AutomationId("nav-new-project").GhostButton().Padding(8, 3))),
             projectSelector,
         };
         if (activeSummary is not null)
@@ -205,6 +242,7 @@ public sealed class AudioNovelifyApp : Component
             var capturedTag = tag;
             scopeCardChildren.Add(StudioUI.NavItemButton(
                 label,
+                capturedTag,
                 icon,
                 selectedTag == capturedTag,
                 () => setSelectedTag(capturedTag),
@@ -222,6 +260,7 @@ public sealed class AudioNovelifyApp : Component
             StudioUI.NavGroupLabel("Library"),
             StudioUI.NavItemButton(
                 "Projects",
+                "projects",
                 "Folder",
                 selectedTag == "projects",
                 () => setSelectedTag("projects"),
@@ -234,6 +273,7 @@ public sealed class AudioNovelifyApp : Component
             var capturedTag = tag;
             navElements.Add(StudioUI.NavItemButton(
                 label,
+                capturedTag,
                 icon,
                 selectedTag == capturedTag,
                 () => setSelectedTag(capturedTag)));
@@ -284,17 +324,34 @@ public sealed class AudioNovelifyApp : Component
             .Background(StudioTheme.SidebarBg)
             .Grid(column: 0);
 
-        return Grid(
-                columns: [GridSize.Px(260), GridSize.Px(1), GridSize.Star(1)],
-                rows: [GridSize.Star(1)],
-                children:
-                [
-                    sidebar,
-                    StudioUI.VerticalDivider().Grid(column: 1),
-                    Border(content).Grid(column: 2),
-                ])
+        var shell = Grid(
+            columns: [GridSize.Px(260), GridSize.Px(1), GridSize.Star(1)],
+            rows: [GridSize.Star(1)],
+            children:
+            [
+                sidebar,
+                StudioUI.VerticalDivider().Grid(column: 1),
+                Border(content).Grid(column: 2),
+            ]);
+
+        var palette = new CommandPaletteComponent(powerUser, RerenderPalette);
+        Element? overlay = palette.IsOpen
+            ? palette.Build()
+            : showShortcuts
+                ? PowerUserCommands.ShortcutsDialog(powerUser, () => setShowShortcuts(false))
+                : null;
+
+        return StudioUI.WithModal(shell, overlay)
             .Background(StudioTheme.Bg)
             .RequestedTheme(isDark ? ElementTheme.Dark : ElementTheme.Light)
+            .OnMountAdd(element => element.Loaded += (_, _) =>
+            {
+                // Window content sees keys wherever focus is; attach once.
+                if (keysAttachedRef.Current || element.XamlRoot?.Content is not FrameworkElement root)
+                    return;
+                keysAttachedRef.Current = true;
+                palette.AttachKeyHandler(root);
+            })
             .Provide(AppContexts.Services, services)
             .Provide(AppContexts.Project, workspaceCtx);
     }
