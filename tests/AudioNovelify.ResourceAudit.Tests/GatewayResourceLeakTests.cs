@@ -14,7 +14,7 @@ namespace AudioNovelify.ResourceAudit.Tests;
 /// </summary>
 /// <remarks>
 /// These pin the audit findings: SidecarProcess owns (and disposes) its own
-/// HttpClient; TtsGateway / VoiceCatalogClient / OpenAiCompatibleLlmClient do
+/// HttpClient; TtsGateway / OpenAiCompatibleLlmClient do
 /// NOT own the injected HttpClient and never dispose responses improperly.
 /// If a future refactor makes any of these leak, these tests fail.
 /// </remarks>
@@ -85,28 +85,6 @@ public class GatewayResourceLeakTests
         Assert.Equal(50, handler.Requests);
         // The injected handler survived: TtsGateway did not dispose it.
         Assert.Equal(50, handler.Requests);
-    }
-
-    // ------------------------------------------------------------------
-    // VoiceCatalogClient: failure paths (unreachable host, non-ElevenLabs
-    // provider) must not throw and must not retain per-request state.
-    // ------------------------------------------------------------------
-    [Fact(Timeout = 120_000)]
-    public async Task VoiceCatalogClient_failure_paths_repeat_cleanly()
-    {
-        var handler = new CountingHandler();
-        using var http = new HttpClient(handler);
-        var client = new VoiceCatalogClient(http, () => new TtsProviderSettings(
-            TtsProviderKind.LocalSidecar, "http://sidecar.test", "", "", "Ryan"));
-
-        for (var i = 0; i < 30; i++)
-        {
-            var result = await client.ListAsync();
-            Assert.NotNull(result.Error); // non-ElevenLabs provider -> graceful failure
-        }
-
-        // Non-ElevenLabs providers short-circuit before HTTP: zero requests.
-        Assert.Equal(0, handler.Requests);
     }
 
     // ------------------------------------------------------------------

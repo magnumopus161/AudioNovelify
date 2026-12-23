@@ -36,8 +36,6 @@ public sealed class VoicesComponent : Component
         var (packSummary, setPackSummary) = UseState<PackApplyResult?>(null);
         var (importPath, setImportPath) = UseState("");
         // Auto-cast dialog state (M3 cast packs F3): character being cast + ranked candidates.
-        var (castingChar, setCastingChar) = UseState<CharacterRow?>(null);
-        var (castCandidates, setCastCandidates) = UseState<IReadOnlyList<AutoCastCandidate>?>(null);
 
         UseEffect(() =>
         {
@@ -243,62 +241,6 @@ public sealed class VoicesComponent : Component
                 setStatus($"Saved designed voice for {ch.Name}.");
             }, "Design voice failed");
 
-        // ---------- Auto-cast (M3 cast packs F3) ----------
-
-        Task AutoCastForCharacterAsync(CharacterRow ch) =>
-            ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, $"Auto-casting {ch.Name}...", async () =>
-            {
-                var catalogClient = new VoiceCatalogClient(services.Http, () => new TtsProviderSettings(
-                    TtsProviderSettings.ParseProvider(services.Config.TtsProvider),
-                    services.Config.TtsBaseUrl,
-                    services.Config.TtsApiKey,
-                    services.Config.TtsModel,
-                    services.Config.Voice));
-                var catalog = await catalogClient.ListAsync();
-                if (catalog.Voices.Count == 0)
-                {
-                    setStatus(catalog.Error ?? "No voice catalog available.");
-                    return;
-                }
-
-                // Casting hints are best-effort: name + persona description alone
-                // already drive the scorer, and an LLM failure must not block.
-                CastingHints? hints = null;
-                try
-                {
-                    hints = await new PersonaService(services.Llm).GetCastingHintsAsync(
-                        ch.Name, ch.PersonaDescription);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Trace.TraceWarning(
-                        $"Casting hints skipped for '{ch.Name}': {ex.Message}");
-                }
-
-                var desc = !string.IsNullOrWhiteSpace(ch.PersonaDescription)
-                    ? ch.PersonaDescription
-                    : ch.SampleText;
-                var candidates = AutoCaster.Rank(ch.Name, desc, hints, catalog.Voices, topN: 8);
-                setCastCandidates(candidates);
-                setCastingChar(ch);
-            }, "Auto-cast failed");
-
-        void AssignVoice(CharacterRow ch, string voiceId)
-        {
-            UpdateChar(ch.Id, x => x.Voice = voiceId);
-            var duplicates = characters
-                .Where(other => other.Id != ch.Id
-                    && !string.IsNullOrWhiteSpace(other.Voice)
-                    && string.Equals(other.Voice, voiceId, StringComparison.OrdinalIgnoreCase))
-                .Select(other => other.Name)
-                .ToList();
-            setCastingChar(null);
-            setCastCandidates(null);
-            setStatus(duplicates.Count > 0
-                ? $"Assigned voice to {ch.Name}, but it duplicates {string.Join(", ", duplicates)} - review the cast lint."
-                : $"Assigned voice to {ch.Name}. Press Save All to persist.");
-        }
-
         Task SaveAllAsync() =>
             ReactorHelpers.RunBusyAsync(setIsBusy, setStatus, "Saving characters...", async () =>
             {
@@ -442,7 +384,6 @@ public sealed class VoicesComponent : Component
                             (GridSize.Auto, StudioUI.CardTitle(c.Name).VAlign(VerticalAlignment.Center)),
                             (GridSize.Auto, lintBadgeEl),
                             (GridSize.Star(1), StudioUI.Badge(resolvedSummary, BadgeTone.Accent).HAlign(HorizontalAlignment.Left)),
-                            (GridSize.Auto, Button("Auto-cast", () => _ = AutoCastForCharacterAsync(c)).SecondaryButton().IsEnabled(!isBusy)),
                             (GridSize.Auto, Button("Delete", () => _ = DeleteCharacterAsync(c.Id)).DangerButton().IsEnabled(!isBusy))),
                         StudioUI.Divider(),
                         StudioUI.Columns(12,
@@ -497,50 +438,6 @@ public sealed class VoicesComponent : Component
 
         // Auto-cast candidate picker modal (M3 F3): advisory only - the user
         // confirms a pick; nothing is persisted until Save All.
-        Element? autocastModal = null;
-        if (castingChar is { } castTarget && castCandidates is { } candidates)
-        {
-            var candidateRows = new List<Element>();
-            foreach (var candidate in candidates)
-            {
-                var reasons = candidate.Reasons.Count > 0
-                    ? string.Join(" · ", candidate.Reasons)
-                    : "no matching signals";
-                var meta = string.Join(" | ", new[]
-                {
-                    candidate.Voice.Gender,
-                    candidate.Voice.Age,
-                    candidate.Voice.Description,
-                }.Where(part => !string.IsNullOrWhiteSpace(part)));
-
-                candidateRows.Add(StudioUI.ListRow(VStack(6,
-                    StudioUI.Columns(12,
-                        (GridSize.Star(1), StudioUI.CardTitle(
-                            string.IsNullOrWhiteSpace(candidate.Voice.Name)
-                                ? candidate.Voice.VoiceId
-                                : candidate.Voice.Name).VAlign(VerticalAlignment.Center)),
-                        (GridSize.Auto, StudioUI.Badge($"{Math.Round(candidate.Score * 100)}% fit",
-                            candidate.Score >= 0.5 ? BadgeTone.Success : BadgeTone.Neutral)),
-                        (GridSize.Auto, Button("Assign", () => AssignVoice(castTarget, candidate.Voice.VoiceId))
-                            .PrimaryButton()
-                            .IsEnabled(!isBusy)
-                            .VAlign(VerticalAlignment.Center))),
-                    StudioUI.MutedText($"{candidate.Voice.VoiceId} · {reasons}"),
-                    !string.IsNullOrWhiteSpace(meta) ? StudioUI.MutedText(meta) : Empty()))
-                    .WithKey($"candidate-{candidate.Voice.VoiceId}"));
-            }
-
-            autocastModal = StudioUI.ModalOverlay(
-                $"Auto-cast — {castTarget.Name}",
-                "Ranked suggestions from the voice catalog. Auto-cast proposes; you decide. The pick is applied to the row but persists only after Save All.",
-                VStack(10, StudioUI.VScroll(VStack(8, candidateRows.ToArray())).MaxHeight(360)),
-                HStack(8, Button("Close", () => { setCastingChar(null); setCastCandidates(null); }).SecondaryButton())
-                    .HAlign(HorizontalAlignment.Right),
-                () => { setCastingChar(null); setCastCandidates(null); },
-                maxWidth: 520)
-                .WithKey("autocast-candidates");
-        }
-
         var page = StudioUI.ProjectWorkspacePage(
             projectCtx,
             project,
@@ -558,6 +455,6 @@ public sealed class VoicesComponent : Component
                     (GridSize.Auto, StudioUI.Badge($"{characters.Count} characters"))),
                 charactersSection));
 
-        return StudioUI.WithModal(StudioUI.WithModal(page, packModal), autocastModal);
+        return StudioUI.WithModal(page, packModal);
     }
 }
