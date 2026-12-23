@@ -461,7 +461,7 @@ public sealed class VoicesComponent : Component
                             (GridSize.Auto, Button("Design WAV", () => _ = DesignForCharacterAsync(c))
                                 .SecondaryButton()
                                 .VAlign(VerticalAlignment.Bottom)
-                                .IsEnabled(!isBusy && canDesign)))
+                                .IsEnabled(!isBusy && canDesign && !string.IsNullOrWhiteSpace(c.ReferenceWavPath))))
                     )).WithKey($"char-{c.Id}");
                 })
             );
