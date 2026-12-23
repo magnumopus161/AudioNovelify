@@ -628,9 +628,17 @@ public sealed class SetupComponent : Component
                     .SecondaryButton()
                     .IsEnabled(!isBusy))
             : HStack(8,
-                Button(GetLoginButtonLabel(llmKind), () => _ = LoginLlmAsync())
-                    .PrimaryButton()
-                    .IsEnabled(!isBusy),
+                // Signed in: Logout takes the place of Login. OpenCode holds several credentials,
+                // so it keeps a way to add another one.
+                llmAuth is { SupportsLogout: true, IsAuthenticated: true }
+                    ? llmKind == LlmProviderKind.OpenCodeCli
+                        ? Button("Add Provider", () => _ = LoginLlmAsync())
+                            .SecondaryButton()
+                            .IsEnabled(!isBusy)
+                        : Empty()
+                    : Button(GetLoginButtonLabel(llmKind), () => _ = LoginLlmAsync())
+                        .PrimaryButton()
+                        .IsEnabled(!isBusy),
                 Button("Check Status", () => _ = CheckAndRefreshLlmAsync(BuildCurrentLlmSettings()))
                     .SecondaryButton()
                     .IsEnabled(!isBusy),
