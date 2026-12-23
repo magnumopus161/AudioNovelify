@@ -731,7 +731,9 @@ public sealed class LlmGateway : ILlmCompletionClient
         // so a CLI failure is not masked by partial or unparseable output.
         if (result.ExitCode != 0)
         {
-            var detail = ExtractCliErrorDetail(result.StdErr, result.StdOut);
+            // With --format json the reason arrives as an "error" event on stdout, after the step events.
+            var detail = LlmJsonHelper.FindOpenCodeError(result.StdOut)
+                ?? ExtractCliErrorDetail(result.StdErr, result.StdOut);
             throw new InvalidOperationException(
                 $"OpenCode CLI failed (exit {result.ExitCode}): {detail}");
         }

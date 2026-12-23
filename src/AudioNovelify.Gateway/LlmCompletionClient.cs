@@ -134,6 +134,32 @@ public static class LlmJsonHelper
     }
 
     /// <summary>
+    /// Returns the message of the last <c>error</c> event in OpenCode JSONL output, or null when there is none.
+    /// </summary>
+    public static string? FindOpenCodeError(string stdout)
+    {
+        string? message = null;
+        foreach (var line in (stdout ?? string.Empty).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!line.StartsWith('{'))
+                continue;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (TryGetString(doc.RootElement, "type") == "error")
+                    message = ExtractErrorEventMessage(doc.RootElement) ?? message;
+            }
+            catch (JsonException ex)
+            {
+                Trace.TraceInformation($"Ignoring non-JSONL OpenCode stdout line: {ex.Message}");
+            }
+        }
+
+        return message;
+    }
+
+    /// <summary>
     /// Parses single-object JSON, JSONL streams, or plain text emitted by <c>agy --output-format json</c>.
     /// </summary>
     public static string ParseAntigravityJsonOutput(string stdout)
