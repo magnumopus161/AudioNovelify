@@ -1,6 +1,7 @@
 using AudioNovelify.Core;
 using AudioNovelify.CostStudio;
 using AudioNovelify.Infrastructure;
+using AudioNovelify.RenderWatchdog;
 using Microsoft.EntityFrameworkCore;
 
 namespace AudioNovelify.Gateway;
@@ -22,6 +23,12 @@ public sealed class BatchRenderer
     {
         _reportOverride = report;
     }
+
+    /// <summary>
+    /// Time budget for one chunk's synthesis (retries included), by text length.
+    /// A chunk that overruns it is abandoned and marked 'error'. Internal for tests.
+    /// </summary>
+    internal Func<int, TimeSpan> ChunkTimeout { get; set; } = RenderWatchdogThreshold.Compute;
 
     public BatchRenderer(TtsGateway tts, IDbContextFactory<NovelDbContext> dbFactory, string defaultWavDir)
         : this(tts, dbFactory, defaultWavDir, blobCache: null)
@@ -126,101 +133,123 @@ public sealed class BatchRenderer
         using var gate = new SemaphoreSlim(Math.Max(1, maxWorkers));
         var tasks = new List<Task>(ordered.Count);
 
-        foreach (var group in SubBatch(lens, minSize: 4, ratio: 5.0))
+        foreach (var pos in SubBatch(lens, minSize: 4, ratio: 5.0).SelectMany(g => g))
         {
-            foreach (var pos in group)
+            var item = ordered[pos];
+            try
             {
-                var item = ordered[pos];
                 await gate.WaitAsync(ct);
-                tasks.Add(Task.Run(async () =>
+            }
+            catch (OperationCanceledException)
+            {
+                break; // Stop claiming; chunks already in flight are awaited below.
+            }
+
+            tasks.Add(Task.Run(async () =>
+            {
+                var finalStatus = "error";
+                var cancelled = false;
+                try
                 {
-                    var finalStatus = "error";
+                    await UpdateStatusAsync(item.Id, "generating", ct);
+                    var resolved = voiceResolver.Resolve(item.Speaker);
+                    var chunkOptions = job.Options with
+                    {
+                        Voice = resolved.Voice,
+                        ReferenceWavPath = resolved.ReferenceWavPath,
+                    };
+                    var chunk = new ScriptChunk(
+                        item.Id,
+                        item.Speaker,
+                        item.Text,
+                        item.Emotion,
+                        item.Intensity,
+                        item.Instruct,
+                        "generating",
+                        item.PauseAfterMs);
+
+                    // Deterministic per-chunk seed: an explicit TakeSeed wins,
+                    // otherwise the seed is derived from the chunk content so a
+                    // re-render with identical parameters reproduces the same take.
+                    var seedHint = chunkOptions.TakeSeed
+                        ?? EmotionProsodyMapper.ComputeSeedHint(
+                            chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity);
+
+                    byte[] wav;
+                    var cacheKey = ComputeChunkContentKey(
+                        chunk.Text, chunk.Speaker, chunk.Emotion, chunkOptions, chunk.Intensity, seedHint);
+                    if (_blobCache is not null && _blobCache.TryGet(BlobCacheCategory.Tts, cacheKey, out var cachedWav))
+                    {
+                        // Cache hit: reuse the stored take, skip the TTS call entirely.
+                        wav = cachedWav;
+                    }
+                    else
+                    {
+                        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        budget.CancelAfter(ChunkTimeout(chunk.Text.Length));
+                        wav = await _tts.SpeakAsync(chunk, chunkOptions with { TakeSeed = seedHint }, budget.Token);
+                        if (_blobCache is not null && wav.Length > 0)
+                            _blobCache.Set(BlobCacheCategory.Tts, cacheKey, wav);
+                    }
+
+                    // Not cancellable: the audio is already paid for, and a cancel
+                    // mid-write would leave a truncated wav behind.
+                    await File.WriteAllBytesAsync(
+                        Path.Combine(targetWavDir, $"chunk_{item.Id:D4}.wav"),
+                        wav,
+                        CancellationToken.None);
+                    finalStatus = "done";
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // Cancel is not a failure: put the row back the way it was so
+                    // the next render picks it up.
+                    cancelled = true;
+                    finalStatus = item.Status == "generating" ? "pending" : item.Status;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"TTS synthesis failed for chunk {item.Id}: {ex.Message}");
+                    finalStatus = "error";
+                }
+                finally
+                {
                     try
                     {
-                        await UpdateStatusAsync(item.Id, "generating", ct);
-                        var resolved = voiceResolver.Resolve(item.Speaker);
-                        var chunkOptions = job.Options with
-                        {
-                            Voice = resolved.Voice,
-                            ReferenceWavPath = resolved.ReferenceWavPath,
-                        };
-                        var chunk = new ScriptChunk(
-                            item.Id,
-                            item.Speaker,
-                            item.Text,
-                            item.Emotion,
-                            item.Intensity,
-                            item.Instruct,
-                            "generating",
-                            item.PauseAfterMs);
-
-                        // Deterministic per-chunk seed: an explicit TakeSeed wins,
-                        // otherwise the seed is derived from the chunk content so a
-                        // re-render with identical parameters reproduces the same take.
-                        var seedHint = chunkOptions.TakeSeed
-                            ?? EmotionProsodyMapper.ComputeSeedHint(
-                                chunk.Text, chunk.Speaker, chunk.Emotion, chunk.Intensity);
-
-                        byte[] wav;
-                        var cacheKey = ComputeChunkContentKey(
-                            chunk.Text, chunk.Speaker, chunk.Emotion, chunkOptions, chunk.Intensity, seedHint);
-                        if (_blobCache is not null && _blobCache.TryGet(BlobCacheCategory.Tts, cacheKey, out var cachedWav))
-                        {
-                            // Cache hit: reuse the stored take, skip the TTS call entirely.
-                            wav = cachedWav;
-                        }
-                        else
-                        {
-                            wav = await _tts.SpeakAsync(chunk, chunkOptions with { TakeSeed = seedHint }, ct);
-                            if (_blobCache is not null && wav.Length > 0)
-                                _blobCache.Set(BlobCacheCategory.Tts, cacheKey, wav);
-                        }
-
-                        await File.WriteAllBytesAsync(
-                            Path.Combine(targetWavDir, $"chunk_{item.Id:D4}.wav"),
-                            wav,
-                            ct);
-                        finalStatus = "done";
+                        await UpdateStatusAsync(item.Id, finalStatus, CancellationToken.None);
                     }
                     catch (Exception ex)
                     {
-                        System.Diagnostics.Trace.TraceWarning($"TTS synthesis failed for chunk {item.Id}: {ex.Message}");
-                        finalStatus = "error";
+                        System.Diagnostics.Trace.TraceWarning($"Failed to persist status '{finalStatus}' for chunk {item.Id}: {ex.Message}");
+                    }
+                    var currentDone = cancelled ? 0 : Interlocked.Increment(ref done);
+                    // Release the gate exactly once, even if progress reporting throws,
+                    // so Task.WhenAll cannot deadlock on a leaked semaphore.
+                    try
+                    {
+                        if (cancelled)
+                        {
+                            // A cancelled chunk did not progress; nothing to report.
+                        }
+                        else if (_reportOverride is not null)
+                            await _reportOverride(progress, item.Id, finalStatus, currentDone, total);
+                        else
+                            progress.Report(item.Id, finalStatus, currentDone, total);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Trace.TraceWarning($"Progress report failed for chunk {item.Id}: {ex.Message}");
                     }
                     finally
                     {
-                        try
-                        {
-                            await UpdateStatusAsync(item.Id, finalStatus, CancellationToken.None);
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Diagnostics.Trace.TraceWarning($"Failed to persist status '{finalStatus}' for chunk {item.Id}: {ex.Message}");
-                        }
-                        var currentDone = Interlocked.Increment(ref done);
-                        // Release the gate exactly once, even if progress reporting throws,
-                        // so Task.WhenAll cannot deadlock on a leaked semaphore.
-                        try
-                        {
-                            if (_reportOverride is not null)
-                                await _reportOverride(progress, item.Id, finalStatus, currentDone, total);
-                            else
-                                progress.Report(item.Id, finalStatus, currentDone, total);
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Diagnostics.Trace.TraceWarning($"Progress report failed for chunk {item.Id}: {ex.Message}");
-                        }
-                        finally
-                        {
-                            gate.Release();
-                        }
+                        gate.Release();
                     }
-                }, CancellationToken.None));
-            }
+                }
+            }, CancellationToken.None));
         }
 
         await Task.WhenAll(tasks);
+        ct.ThrowIfCancellationRequested();
     }
 
     private async Task<(List<ChunkSnapshot> Rows, IReadOnlyList<CharacterVoiceProfile> Profiles)> LoadJobDataAsync(
@@ -295,7 +324,7 @@ public sealed class BatchRenderer
                 var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == chunkId, ct);
                 if (row is not null)
                 {
-                    row.Status = status;
+                    SetStatus(row, status);
                     await db.SaveChangesAsync(ct);
                 }
             }, ct);
@@ -308,7 +337,7 @@ public sealed class BatchRenderer
             var row = await _sharedDb!.ScriptRows.FirstOrDefaultAsync(r => r.Id == chunkId, ct);
             if (row is not null)
             {
-                row.Status = status;
+                SetStatus(row, status);
                 await _sharedDb.SaveChangesAsync(ct);
             }
         }
@@ -316,6 +345,13 @@ public sealed class BatchRenderer
         {
             _sharedDbLock.Release();
         }
+    }
+
+    // The 'generating' lease timestamp is what the render watchdog measures.
+    private static void SetStatus(ScriptRow row, string status)
+    {
+        row.Status = status;
+        row.StartedAtUtc = status == "generating" ? DateTime.UtcNow : null;
     }
 
     private sealed record ChunkSnapshot(

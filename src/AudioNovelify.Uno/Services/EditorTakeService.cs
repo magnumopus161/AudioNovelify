@@ -1,4 +1,4 @@
-﻿using AudioNovelify.Core;
+using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.Infrastructure.Qa;
@@ -292,9 +292,9 @@ public sealed class EditorTakeService : IAsyncDisposable
                 if (File.Exists(direct))
                     return direct;
 
-                // Project renders land in <root>\<project-N>\; scan one level deep.
+                // Project renders land in <root>\project_N\wav\ (or <root>\<dir>\).
                 var nested = Directory.EnumerateDirectories(root)
-                    .Select(d => Path.Combine(d, fileName))
+                    .SelectMany(d => new[] { Path.Combine(d, "wav", fileName), Path.Combine(d, fileName) })
                     .FirstOrDefault(File.Exists);
                 if (nested is not null)
                     return nested;

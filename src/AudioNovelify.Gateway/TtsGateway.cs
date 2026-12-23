@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AudioNovelify.Core;
+using AudioNovelify.TtsResilience;
 
 namespace AudioNovelify.Gateway;
 
@@ -13,10 +14,17 @@ public sealed class TtsGateway
 {
     private readonly HttpClient _http;
     private readonly Func<TtsProviderSettings> _getSettings;
+    // Every speech / voice-design request goes through here: retry with backoff,
+    // Retry-After, per-attempt timeout and a minimum interval between sends.
+    private readonly ResilientTtsSender _sender;
 
-    public TtsGateway(HttpClient http, string sidecarBaseUrl)
+    /// <summary>Upper bound on a connectivity probe (the TTS client may have no timeout of its own).</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(30);
+
+    public TtsGateway(HttpClient http, string sidecarBaseUrl, TtsResilienceOptions? resilience = null)
     {
         _http = http;
+        _sender = new ResilientTtsSender(http, resilience);
         var fixedSettings = new TtsProviderSettings(
             TtsProviderKind.LocalSidecar,
             sidecarBaseUrl,
@@ -26,9 +34,10 @@ public sealed class TtsGateway
         _getSettings = () => fixedSettings;
     }
 
-    public TtsGateway(HttpClient http, Func<TtsProviderSettings> settingsAccessor)
+    public TtsGateway(HttpClient http, Func<TtsProviderSettings> settingsAccessor, TtsResilienceOptions? resilience = null)
     {
         _http = http;
+        _sender = new ResilientTtsSender(http, resilience);
         _getSettings = settingsAccessor;
     }
 
@@ -128,6 +137,10 @@ public sealed class TtsGateway
     {
         var settings = _getSettings();
         var baseUrl = (settings.BaseUrl ?? "").Trim().TrimEnd('/');
+
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probe.CancelAfter(ProbeTimeout);
+        ct = probe.Token;
 
         try
         {
@@ -353,9 +366,7 @@ public sealed class TtsGateway
         foreach (var key in new[] { "seed", "reference_wav", "prosody", "take_seed", "language" })
             if (payload[key] is null)
                 payload.Remove(key);
-        using var res = await _http.PostAsJsonAsync(url, payload, ct);
-        await EnsureSuccessAsync(res, "Local TTS", ct);
-        return await res.Content.ReadAsByteArrayAsync(ct);
+        return await _sender.SendAsync(() => JsonPost(url, payload), "Local TTS", ct, chunk);
     }
 
     /// <summary>
@@ -384,10 +395,8 @@ public sealed class TtsGateway
         CancellationToken ct)
     {
         var url = sidecarBaseUrl.TrimEnd('/') + "/tts/voice-design";
-        using var res = await _http.PostAsJsonAsync(url,
-            new { description, text }, ct);
-        await EnsureSuccessAsync(res, "Local VoiceDesign", ct);
-        return await res.Content.ReadAsByteArrayAsync(ct);
+        return await _sender.SendAsync(
+            () => JsonPost(url, new { description, text }), "Local VoiceDesign", ct);
     }
 
     private async Task<byte[]> SpeakOpenAiAsync(
@@ -405,7 +414,7 @@ public sealed class TtsGateway
                 ? $"Speak with {chunk.Emotion} emotion."
                 : "";
 
-        return await PostOpenAiSpeechAsync(settings, model, voice, chunk.Text, instructions, ct);
+        return await PostOpenAiSpeechAsync(settings, model, voice, chunk.Text, instructions, ct, chunk);
     }
 
     private Task<byte[]> VoiceDesignOpenAiAsync(
@@ -425,7 +434,8 @@ public sealed class TtsGateway
         string voice,
         string input,
         string instructions,
-        CancellationToken ct)
+        CancellationToken ct,
+        ScriptChunk? chunk = null)
     {
         var baseUrl = RequireBaseUrl(settings.BaseUrl, "OpenAI-compatible TTS");
         var payload = new Dictionary<string, object>
@@ -438,16 +448,13 @@ public sealed class TtsGateway
         if (!string.IsNullOrWhiteSpace(instructions) && SupportsOpenAiInstructions(model))
             payload["instructions"] = instructions;
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/audio/speech")
+        return await _sender.SendAsync(() =>
         {
-            Content = JsonContent.Create(payload),
-        };
-        if (!string.IsNullOrWhiteSpace(settings.ApiKey))
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
-
-        using var res = await _http.SendAsync(req, ct);
-        await EnsureSuccessAsync(res, "OpenAI TTS", ct);
-        return await res.Content.ReadAsByteArrayAsync(ct);
+            var req = JsonPost($"{baseUrl}/audio/speech", payload);
+            if (!string.IsNullOrWhiteSpace(settings.ApiKey))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
+            return req;
+        }, "OpenAI TTS", ct, chunk);
     }
 
     private async Task<byte[]> SpeakElevenLabsAsync(
@@ -490,16 +497,9 @@ public sealed class TtsGateway
         if (directive.SeedHint is int seedHint)
             payload["seed"] = seedHint;
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = JsonContent.Create(payload),
-        };
-        req.Headers.Add("xi-api-key", apiKey);
-
-        using var res = await _http.SendAsync(req, ct);
-        await EnsureSuccessAsync(res, "ElevenLabs TTS", ct);
-        var raw = await res.Content.ReadAsByteArrayAsync(ct);
-        return WrapPcm24kMonoAsWav(raw);
+        return await _sender.SendAsync(
+            () => ElevenLabsPost(url, apiKey, payload),
+            "ElevenLabs TTS", ct, chunk, WrapPcm24kMonoAsWav);
     }
 
     private async Task<byte[]> VoiceDesignElevenLabsAsync(
@@ -522,15 +522,9 @@ public sealed class TtsGateway
             payload["auto_generate_text"] = true;
 
         var url = $"{baseUrl}/text-to-voice/design?output_format=pcm_24000";
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = JsonContent.Create(payload),
-        };
-        req.Headers.Add("xi-api-key", apiKey);
-
-        using var res = await _http.SendAsync(req, ct);
-        await EnsureSuccessAsync(res, "ElevenLabs Voice Design", ct);
-        using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        var body = await _sender.SendAsync(
+            () => ElevenLabsPost(url, apiKey, payload), "ElevenLabs Voice Design", ct);
+        using var doc = JsonDocument.Parse(body);
         if (!doc.RootElement.TryGetProperty("previews", out var previews) || previews.GetArrayLength() == 0)
             throw new InvalidOperationException("ElevenLabs Voice Design returned no audio previews.");
 
@@ -577,27 +571,13 @@ public sealed class TtsGateway
         return "";
     }
 
-    private static async Task EnsureSuccessAsync(
-        HttpResponseMessage res,
-        string providerName,
-        CancellationToken ct)
+    private static HttpRequestMessage JsonPost<T>(string url, T payload) =>
+        new(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
+
+    private static HttpRequestMessage ElevenLabsPost(string url, string apiKey, Dictionary<string, object> payload)
     {
-        if (res.IsSuccessStatusCode)
-            return;
-
-        var body = "";
-        try
-        {
-            body = (await res.Content.ReadAsStringAsync(ct)).Trim();
-        }
-        catch (Exception ex)
-        {
-            Trace.TraceWarning($"Failed reading {providerName} error response: {ex.Message}");
-        }
-
-        if (body.Length > 240)
-            body = body[..240] + "...";
-        var suffix = string.IsNullOrEmpty(body) ? "" : $": {body}";
-        throw new HttpRequestException($"{providerName} returned HTTP {(int)res.StatusCode}{suffix}", null, res.StatusCode);
+        var req = JsonPost(url, payload);
+        req.Headers.Add("xi-api-key", apiKey);
+        return req;
     }
 }

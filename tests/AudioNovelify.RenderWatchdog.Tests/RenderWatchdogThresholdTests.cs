@@ -42,18 +42,10 @@ public sealed class RenderWatchdogThresholdTests
     [Fact]
     public void Compute_sits_exactly_at_the_boundaries_of_the_clamp()
     {
-        // Minimum boundary: any expected duration whose 10x lands below the
-        // 2-minute floor clamps UP to the floor. Verified empirically: 8639
-        // chars -> 10x = 1:59:59.17 -> clamps to exactly 2:00:00; 8640 chars ->
-        // 10x = 2:00:00.00 exactly, also the floor. (An earlier draft of this
-        // test wrongly asserted the unclamped value; the clamp is the contract.)
-        var justBelow = RenderWatchdogThreshold.Compute(8639);
-        Assert.Equal(RenderWatchdogThreshold.Minimum, justBelow);
-
-        // 8640 chars -> expected 720.0 s -> 10x = 7200 s, exactly at the
-        // 2-minute floor (ceiling rounding keeps it there, never a tick under).
-        var above = RenderWatchdogThreshold.Compute(8640);
-        Assert.Equal(RenderWatchdogThreshold.Minimum, above);
+        // Minimum boundary: 10x expected == 2 minutes exactly -> expected 12 s -> 144 chars.
+        Assert.Equal(TimeSpan.FromMinutes(2), RenderWatchdogThreshold.Compute(143));
+        Assert.Equal(TimeSpan.FromMinutes(2), RenderWatchdogThreshold.Compute(144));
+        Assert.True(RenderWatchdogThreshold.Compute(145) > TimeSpan.FromMinutes(2));
 
         // Maximum boundary: 10x expected == 6 hours exactly -> expected 36 min -> 25920 chars.
         var atCap = RenderWatchdogThreshold.Compute(25920);

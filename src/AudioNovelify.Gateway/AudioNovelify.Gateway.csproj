@@ -12,5 +12,7 @@
     <ProjectReference Include="..\AudioNovelify.CostStudio\AudioNovelify.CostStudio.csproj" />
     <ProjectReference Include="..\AudioNovelify.ImageStudio\AudioNovelify.ImageStudio.csproj" />
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />
+    <ProjectReference Include="..\AudioNovelify.RenderWatchdog\AudioNovelify.RenderWatchdog.csproj" />
+    <ProjectReference Include="..\AudioNovelify.TtsResilience\AudioNovelify.TtsResilience.csproj" />
   </ItemGroup>
 </Project>

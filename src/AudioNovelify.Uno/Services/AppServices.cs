@@ -3,6 +3,7 @@ using System.Text.Json;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.SoundStage;
+using AudioNovelify.Undo;
 using AudioNovelify.UI;
 using AudioNovelify.VisualExport;
 using Microsoft.Data.Sqlite;
@@ -76,6 +77,14 @@ public sealed class AppServices : IAsyncDisposable
     public RenderQueue Queue { get; }
     public UiProgress Progress { get; }
     public TtsGateway Tts { get; }
+
+    /// <summary>Editor undo/redo; app-lifetime because the redo stack lives in memory.</summary>
+    public UndoRedoService Undo => _undo ??= new UndoRedoService(DbFactory);
+    private UndoRedoService? _undo;
+
+    // TTS gets its own client with no client-wide timeout: the resilient sender
+    // times out each attempt, and the shared 30 s limit would cut it short.
+    private HttpClient? TtsHttp { get; init; }
     public LlmGateway Llm { get; }
     public LoraGateway Lora { get; }
     public BatchRenderer Renderer { get; }
@@ -265,7 +274,8 @@ public sealed class AppServices : IAsyncDisposable
 
         var queue = new RenderQueue();
         var progress = new UiProgress();
-        var tts = new TtsGateway(http, getTtsSettings);
+        var ttsHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var tts = new TtsGateway(ttsHttp, getTtsSettings);
         var llm = new LlmGateway(http, getLlmSettings, storage.DataDir);
         // Sidecar URL is configurable; fall back to the local default when unset.
         var sidecarUrl = string.IsNullOrWhiteSpace(storage.Config.SidecarUrl)
@@ -273,7 +283,8 @@ public sealed class AppServices : IAsyncDisposable
             : storage.Config.SidecarUrl.Trim();
         var lora = new LoraGateway(http, sidecarUrl);
         var renderer = new BatchRenderer(tts, storage.DbFactory, wavDir);
-        var host = new AppHost(tts, getTtsSettings, queue, renderer, jobs, progress, storage.DataDir, storage.StorageWarning);
+        var host = new AppHost(tts, getTtsSettings, queue, renderer, jobs, progress, storage.DataDir, storage.StorageWarning,
+            new AudioNovelify.RenderWatchdog.RenderWatchdog(storage.DbFactory));
 
         // SoundStage: mixer with a per-mix lazily loaded mood library so manifest
         // edits are picked up without an app restart.
@@ -292,7 +303,7 @@ public sealed class AppServices : IAsyncDisposable
             null);
         var takes = new EditorTakeService(
             storage.DbFactory, progress,
-            [wavDir, Path.Combine(projectsDir, "wavs")],
+            [projectsDir, wavDir],
             takeOptions,
             // QA (M1 qa-accessibility): every completed render is inspected and the
             // verdict persisted to <dataDir>\qa\qa-report.json. Pure local NAudio
@@ -306,7 +317,10 @@ public sealed class AppServices : IAsyncDisposable
             tts, llm, lora, renderer, host,
             storage.DataDir, storage.DbPath, storage.StorageWarning,
             projectsDir, wavDir, designedVoicesDir, datasetsDir,
-            bgmLibraryDir, sceneImagesDir, mixer, ffmpegRunner, getFfmpegPath, takes);
+            bgmLibraryDir, sceneImagesDir, mixer, ffmpegRunner, getFfmpegPath, takes)
+        {
+            TtsHttp = ttsHttp,
+        };
     }
 
     public void LogError(string message)
@@ -462,6 +476,7 @@ public sealed class AppServices : IAsyncDisposable
         try
         {
             Http.Dispose();
+            TtsHttp?.Dispose();
         }
         catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
         {

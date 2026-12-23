@@ -1,6 +1,7 @@
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
+using Watchdog = AudioNovelify.RenderWatchdog.RenderWatchdog;
 
 namespace AudioNovelify.Uno.Services;
 
@@ -12,11 +13,15 @@ public sealed class AppHost(
     JobStore jobs,
     UiProgress progress,
     string logDir,
-    string? startupWarning = null) : IAsyncDisposable
+    string? startupWarning = null,
+    Watchdog? watchdog = null) : IAsyncDisposable
 {
+    private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(30);
+
     private readonly CancellationTokenSource _cts = new();
     private readonly string _logPath = Path.Combine(logDir, "startup.log");
     private Task _loop = Task.CompletedTask;
+    private Task _watchdogLoop = Task.CompletedTask;
 
     public string TtsStatus { get; private set; } = "Checking Cloud TTS...";
     public event Action<string>? TtsStatusChanged;
@@ -39,6 +44,9 @@ public sealed class AppHost(
         try
         {
             await jobs.ResetStuckGeneratingAsync(_cts.Token);
+            // The render loop has not started yet, so any row still 'generating' is orphaned.
+            if (watchdog is not null)
+                await watchdog.ReleaseOrphanedAsync(_cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -53,8 +61,11 @@ public sealed class AppHost(
         {
             try
             {
-                await foreach (var job in queue.ReadAllAsync(_cts.Token))
-                    await renderer.RenderPendingAsync(job, progress, ct: _cts.Token);
+                await queue.ProcessAsync(
+                    renderer,
+                    progress,
+                    ex => LogAsync($"Render job failed: {ex.Message}"),
+                    _cts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -73,8 +84,37 @@ public sealed class AppHost(
                 $"Render loop faulted: {t.Exception?.GetBaseException().Message}"),
             TaskContinuationOptions.OnlyOnFaulted);
         _loop = loop;
+        if (watchdog is not null)
+            _watchdogLoop = Task.Run(() => RunWatchdogAsync(watchdog));
 
         await RefreshTtsStatusAsync(_cts.Token);
+    }
+
+    private async Task RunWatchdogAsync(Watchdog sweeper)
+    {
+        using var timer = new PeriodicTimer(WatchdogInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_cts.Token))
+            {
+                try
+                {
+                    foreach (var finding in await sweeper.SweepAsync(_cts.Token))
+                    {
+                        await LogAsync($"Render watchdog: chunk {finding.RowId} exceeded {finding.Expected}.");
+                        progress.Report(finding.RowId, "error", 0, 0); // 0/0: not part of a job's count.
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    await LogAsync($"Render watchdog sweep failed: {ex.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown.
+        }
     }
 
     public async Task<(bool Ok, string Message)> RefreshTtsStatusAsync(CancellationToken ct = default)
@@ -128,6 +168,7 @@ public sealed class AppHost(
         try
         {
             await _loop;
+            await _watchdogLoop;
         }
         catch (Exception ex)
         {

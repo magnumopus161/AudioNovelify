@@ -72,9 +72,9 @@ public sealed record WatchdogFinding(int RowId, TimeSpan Expected);
 /// <summary>
 /// Render watchdog: sweeps chunks left in 'generating' beyond their watchdog
 /// threshold (10x expected duration, measured from the M0 StartedAtUtc lease)
-/// and marks them 'error' with a 'timeout' flag written into the row's Instruct
-/// field, so stuck chunks stop blocking re-render queues and the flag is
-/// visible in the UI row data.
+/// and marks them 'error', so stuck chunks stop blocking re-render queues and
+/// "Retry Errors" can pick them up. The row's content (including Instruct, which
+/// is sent to the TTS provider) is never modified.
 ///
 /// Chunks whose StartedAtUtc is null are left alone: those never entered a
 /// render pass and are JobStore.ResetStuckGeneratingAsync territory.
@@ -86,7 +86,7 @@ public sealed class RenderWatchdog
     public RenderWatchdog(IDbContextFactory<NovelDbContext> factory) => _factory = factory;
 
     /// <summary>
-    /// Marks every overdue 'generating' chunk as 'error' with the timeout flag.
+    /// Marks every overdue 'generating' chunk as 'error'.
     /// Returns one finding per flagged row. The sweep is a single atomic
     /// conditional UPDATE per threshold bucket, so it cannot race with a worker
     /// that finishes inside its own threshold.
@@ -121,15 +121,13 @@ public sealed class RenderWatchdog
                         && r.StartedAtUtc < cutoff)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(r => r.Status, "error")
-                        .SetProperty(r => r.Instruct, "[timeout] render watchdog: exceeded expected duration")
                         .SetProperty(r => r.StartedAtUtc, (DateTime?)null), ct), ct);
 
             // Rows that survived the conditional update between snapshot and
             // sweep (already finished or re-claimed) are not findings.
             if (updated > 0)
             {
-                var flaggedRows = await ReadFlaggedRowsAsync(ids, ct);
-                foreach (var (id, _) in flaggedRows)
+                foreach (var id in await ReadFlaggedRowsAsync(ids, ct))
                     flagged.Add(new WatchdogFinding(id, threshold));
             }
         }
@@ -157,17 +155,26 @@ public sealed class RenderWatchdog
         return candidates;
     }
 
-    private async Task<List<(int Id, string Instruct)>> ReadFlaggedRowsAsync(
-        List<int> ids, CancellationToken ct)
+    private async Task<List<int>> ReadFlaggedRowsAsync(List<int> ids, CancellationToken ct)
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
-        // The [timeout] marker is plain ASCII: a simple StartsWith comparison is
-        // translatable on Sqlite (Ordinal does not translate).
         return await db.ScriptRows.AsNoTracking()
-            .Where(r => ids.Contains(r.Id) && r.Instruct.StartsWith("[timeout]"))
-            .Select(r => new ValueTuple<int, string>(r.Id, r.Instruct))
+            .Where(r => ids.Contains(r.Id) && r.Status == "error")
+            .Select(r => r.Id)
             .ToListAsync(ct);
     }
+
+    /// <summary>
+    /// Startup recovery: puts every 'generating' row back to 'pending'. Only call
+    /// before the render loop starts, when no worker can own a row.
+    /// </summary>
+    public Task<int> ReleaseOrphanedAsync(CancellationToken ct = default) =>
+        SqliteStorageHelper.ExecuteWriteAsync(_factory, async db =>
+            await db.ScriptRows
+                .Where(r => r.Status == "generating")
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.Status, "pending")
+                    .SetProperty(r => r.StartedAtUtc, (DateTime?)null), ct), ct);
 
     private sealed record Candidate(int RowId, int TextLength);
 }

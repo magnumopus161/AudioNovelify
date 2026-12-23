@@ -2,12 +2,15 @@ using AudioNovelify.Core;
 using AudioNovelify.Gateway;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.Infrastructure.Takes;
+using AudioNovelify.Undo;
 using AudioNovelify.UI.ViewModels;
 using AudioNovelify.Uno.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 using static Microsoft.UI.Reactor.Factories;
 
 namespace AudioNovelify.Uno.Components;
@@ -39,6 +42,20 @@ public sealed class EditorComponent : Component
         // chunks that is 1000 queries on EVERY refresh).
         var rowsRef = UseRef(new List<ScriptRow>());
         var charactersRef = UseRef(new List<CharacterRow>());
+        // Inline row editor. Keystrokes land in the draft ref only, so typing does
+        // not re-render the whole chunk list.
+        var (editingId, setEditingId) = UseState(0);
+        var draftRef = UseRef(new RowEditSnapshot("", "", "", null));
+        var pauseDraftRef = UseRef("");
+        var (canUndo, setCanUndo) = UseState(false);
+        // Bumped to re-render when the render queue or the undo history changes.
+        var (_, setRevision) = UseState(0);
+        var revisionRef = UseRef(0);
+        var shortcutRef = UseRef<Action<bool>?>(null);
+
+        void Invalidate() => setRevision(++revisionRef.Current);
+
+        var isRendering = services.Queue.IsActive(project.Id);
 
         // The render options the editor uses for this project; shared by the queue
         // path and the take-key derivation so both compute identical content hashes.
@@ -57,6 +74,7 @@ public sealed class EditorComponent : Component
             setRows(rowsRef.Current);
             setCharacters(charactersRef.Current);
             await LoadTakesAsync(rowsRef.Current, ct);
+            setCanUndo(await services.Undo.CanUndoAsync(project.Id, ct));
         }
 
         // Batched takes load: ONE query for the project's characters (replacing the
@@ -111,6 +129,9 @@ public sealed class EditorComponent : Component
                     setRows(rowsRef.Current);
                     setCharacters(charactersRef.Current);
                     await LoadTakesAsync(rowsRef.Current);
+                    var undoAvailable = await services.Undo.CanUndoAsync(project.Id);
+                    if (!disposed)
+                        setCanUndo(undoAvailable);
                 }
                 catch (Exception ex)
                 {
@@ -138,6 +159,13 @@ public sealed class EditorComponent : Component
             {
                 if (disposed || !rowIdsRef.Current.Contains(id))
                     return;
+                if (t == 0)
+                {
+                    // Watchdog finding: a single row changed outside any job's count.
+                    setStatus($"Chunk {id} timed out and was marked as an error.");
+                    _ = ReloadAsync();
+                    return;
+                }
                 setDone(d);
                 setTotal(t);
                 setPercent(ProgressAggregator.Percent(d, t));
@@ -149,6 +177,29 @@ public sealed class EditorComponent : Component
             {
                 disposed = true;
                 services.Progress.Changed -= OnProgress;
+            };
+        }, [project.Id]);
+
+        // Cancel/Edit/Undo availability follows the queue; reload once it drains so
+        // rows finished or restored by a cancelled job show their real status.
+        UseEffect(() =>
+        {
+            var disposed = false;
+
+            void OnActivity()
+            {
+                if (disposed)
+                    return;
+                Invalidate();
+                if (!services.Queue.IsActive(project.Id))
+                    _ = ReloadAsync();
+            }
+
+            services.Queue.ActivityChanged += OnActivity;
+            return () =>
+            {
+                disposed = true;
+                services.Queue.ActivityChanged -= OnActivity;
             };
         }, [project.Id]);
 
@@ -339,6 +390,132 @@ public sealed class EditorComponent : Component
             }
         }
 
+        void CancelRender()
+        {
+            services.Queue.Cancel(project.Id);
+            setTotal(0);
+            setDone(0);
+            setPercent(0);
+            setStatus("Render cancelled. Unfinished chunks stay pending; Render Pending resumes them.");
+        }
+
+        void BeginEdit(ScriptRow row)
+        {
+            draftRef.Current = new RowEditSnapshot(row.Text, row.Emotion, row.Speaker, row.PauseAfterMs);
+            pauseDraftRef.Current = row.PauseAfterMs?.ToString() ?? "";
+            setEditingId(row.Id);
+        }
+
+        async Task SaveEditAsync(ScriptRow row)
+        {
+            if (services.Queue.IsActive(project.Id))
+            {
+                setStatus("Cancel the render before saving edits.");
+                return;
+            }
+
+            var pauseText = pauseDraftRef.Current.Trim();
+            int? pause = null;
+            if (pauseText.Length > 0)
+            {
+                if (!int.TryParse(pauseText, out var ms) || ms < 0)
+                {
+                    setStatus("Pause must be a whole number of milliseconds, or empty.");
+                    return;
+                }
+                pause = ms;
+            }
+
+            var next = draftRef.Current with { PauseAfterMs = pause };
+            if (string.IsNullOrWhiteSpace(next.Text))
+            {
+                setStatus("Chunk text cannot be empty.");
+                return;
+            }
+
+            try
+            {
+                if (next != new RowEditSnapshot(row.Text, row.Emotion, row.Speaker, row.PauseAfterMs))
+                {
+                    var saved = await new EditorEditGuard(services.Undo).ApplyAsync(project.Id, row.Id, _ => next);
+                    setStatus(saved ? $"Chunk {row.Id} saved." : $"Chunk {row.Id} no longer exists.");
+                }
+                setEditingId(0);
+                await ReloadAsync();
+                projectCtx.RefreshProjects();
+            }
+            catch (Exception ex)
+            {
+                setStatus($"Save failed: {ex.Message}");
+            }
+        }
+
+        async Task UndoOrRedoAsync(bool redo)
+        {
+            var verb = redo ? "Redo" : "Undo";
+            if (services.Queue.IsActive(project.Id))
+            {
+                setStatus($"Cancel the render before using {verb}.");
+                return;
+            }
+
+            try
+            {
+                var applied = redo
+                    ? await services.Undo.RedoAsync(project.Id)
+                    : await services.Undo.UndoAsync(project.Id);
+                setStatus(applied ? $"{verb} applied." : $"Nothing to {verb.ToLowerInvariant()}.");
+                setEditingId(0);
+                await ReloadAsync();
+                projectCtx.RefreshProjects();
+                Invalidate();
+            }
+            catch (Exception ex)
+            {
+                setStatus($"{verb} failed: {ex.Message}");
+            }
+        }
+
+        // Refreshed every render so the accelerators never call a stale closure.
+        shortcutRef.Current = redo => _ = UndoOrRedoAsync(redo);
+
+        void AttachShortcuts(FrameworkElement element)
+        {
+            if (element.KeyboardAccelerators.Count > 0)
+                return;
+
+            void Add(VirtualKey key, VirtualKeyModifiers modifiers, bool redo)
+            {
+                var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
+                accelerator.Invoked += (_, args) =>
+                {
+                    // A focused text box keeps its own typing undo/redo.
+                    if (element.XamlRoot is { } root
+                        && FocusManager.GetFocusedElement(root) is Microsoft.UI.Xaml.Controls.TextBox)
+                        return;
+                    args.Handled = true;
+                    shortcutRef.Current?.Invoke(redo);
+                };
+                element.KeyboardAccelerators.Add(accelerator);
+            }
+
+            element.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+            Add(VirtualKey.Z, VirtualKeyModifiers.Control, redo: false);
+            Add(VirtualKey.Y, VirtualKeyModifiers.Control, redo: true);
+            Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, redo: true);
+        }
+
+        Element RowEditor(ScriptRow row) => VStack(6,
+            TextBox(draftRef.Current.Text, v => draftRef.Current = draftRef.Current with { Text = v }, header: "Text")
+                .StudioInput(),
+            StudioUI.Columns(8,
+                (GridSize.Star(1), TextBox(draftRef.Current.Speaker, v => draftRef.Current = draftRef.Current with { Speaker = v }, header: "Speaker").StudioInput()),
+                (GridSize.Star(1), TextBox(draftRef.Current.Emotion, v => draftRef.Current = draftRef.Current with { Emotion = v }, header: "Emotion").StudioInput()),
+                (GridSize.Star(1), TextBox(pauseDraftRef.Current, v => pauseDraftRef.Current = v, header: "Pause after (ms)").StudioInput())),
+            HStack(8,
+                Button("Save", () => _ = SaveEditAsync(row)).PrimaryButton().IsEnabled(!isRendering),
+                Button("Discard", () => setEditingId(0)).SecondaryButton()));
+
         var fallback = string.IsNullOrWhiteSpace(services.Config.Voice)
             ? "coral"
             : services.Config.Voice;
@@ -349,7 +526,11 @@ public sealed class EditorComponent : Component
         var actions = HStack(8,
             Button("Refresh", () => _ = ReloadAsync()).SecondaryButton(),
             Button("Retry Errors", () => _ = RetryErrorsAsync()).SecondaryButton(),
-            Button("Render Pending", () => _ = RenderPendingAsync()).PrimaryButton());
+            Button("Undo", () => _ = UndoOrRedoAsync(false)).SecondaryButton().IsEnabled(canUndo && !isRendering),
+            Button("Redo", () => _ = UndoOrRedoAsync(true)).SecondaryButton().IsEnabled(services.Undo.CanRedoFor(project.Id) && !isRendering),
+            isRendering
+                ? Button("Cancel Render", CancelRender).DangerButton()
+                : Button("Render Pending", () => _ = RenderPendingAsync()).PrimaryButton());
 
         var doneCount = rows.Count(r => r.Status == "done");
         var pendingCount = rows.Count(r => r.Status == "pending");
@@ -428,16 +609,21 @@ public sealed class EditorComponent : Component
                                 StudioUI.BodyText(EditorViewModel.DisplayLine(r)),
                                 StudioUI.MicroText(voiceBadge))),
                             (GridSize.Auto, StudioUI.Badge(isRerendering ? "Re-rendering" : EditorViewModel.StatusText(r.Status), isRerendering ? BadgeTone.Accent : statusTone).VAlign(VerticalAlignment.Center)),
+                            (GridSize.Auto, Button("Edit", () => BeginEdit(r))
+                                .SecondaryButton()
+                                .IsEnabled(!isRendering && editingId != r.Id)
+                                .VAlign(VerticalAlignment.Center)),
                             (GridSize.Auto, Button("Re-render", () => _ = RerenderTakeAsync(r))
                                 .SecondaryButton()
                                 .IsEnabled(!isRerendering)
                                 .VAlign(VerticalAlignment.Center)))
                         .WithKey($"ed-{r.Id}"),
+                        editingId == r.Id ? RowEditor(r) : Empty(),
                         isRerendering ? Empty() : takeControls));
                 })
             ));
 
-        return StudioUI.ProjectWorkspacePage(
+        var page = StudioUI.ProjectWorkspacePage(
             projectCtx,
             project,
             "Editor",
@@ -448,5 +634,7 @@ public sealed class EditorComponent : Component
                 (GridSize.Auto, progressPanel),
                 (GridSize.Star(1), queueBody)),
             scrollableBody: false);
+
+        return Border(page).OnMount(AttachShortcuts);
     }
 }
