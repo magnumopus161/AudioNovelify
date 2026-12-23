@@ -24,9 +24,11 @@
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\PlayerService.cs" Link="Linked\PlayerService.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\AudioSourcePlanner.cs" Link="Linked\AudioSourcePlanner.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\EditorTakeService.cs" Link="Linked\EditorTakeService.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\ResultExports.cs" Link="Linked\ResultExports.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AudioNovelify.UI\AudioNovelify.UI.csproj" />
+    <ProjectReference Include="..\..\src\AudioNovelify.ExportKit\AudioNovelify.ExportKit.csproj" />
     <ProjectReference Include="..\..\src\AudioNovelify.Gateway\AudioNovelify.Gateway.csproj" />
     <ProjectReference Include="..\..\src\AudioNovelify.ImageStudio\AudioNovelify.ImageStudio.csproj" />
     <ProjectReference Include="..\..\src\AudioNovelify.CostStudio\AudioNovelify.CostStudio.csproj" />

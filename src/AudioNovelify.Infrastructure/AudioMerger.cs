@@ -41,7 +41,8 @@ public static class AudioMerger
         IReadOnlyList<ScriptChunk> chunks,
         string outputWavPath,
         int pauseBetweenSpeakersMs = Timeline.PauseBetweenSpeakersMs,
-        int pauseSameSpeakerMs = Timeline.PauseSameSpeakerMs)
+        int pauseSameSpeakerMs = Timeline.PauseSameSpeakerMs,
+        CancellationToken cancellationToken = default)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -65,6 +66,7 @@ public static class AudioMerger
             {
                 for (var i = 0; i < wavPaths.Count; i++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (i > 0)
                     {
                         var gap = chunks[i - 1].PauseAfterMs
