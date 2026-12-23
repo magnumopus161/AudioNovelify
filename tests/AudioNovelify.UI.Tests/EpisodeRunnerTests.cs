@@ -389,6 +389,25 @@ public sealed class EpisodeRunnerTests : IDisposable
         Assert.Equal(EpisodeRunOutcome.Failed, await run);
     }
 
+    [Fact]
+    public async Task EditorTakeService_records_takes_for_project_folder_renders()
+    {
+        var (factory, projectId) = CreateDbWithProject(("A", "hello", "done"));
+        int chunkId;
+        await using (var db = factory.CreateDbContext())
+            chunkId = (await db.ScriptRows.SingleAsync()).Id;
+
+        var wavDir = StoragePaths.ProjectWavDir(_projectsDir, projectId);
+        Directory.CreateDirectory(wavDir);
+        File.WriteAllBytes(Path.Combine(wavDir, $"chunk_{chunkId:D4}.wav"), [1]);
+
+        await using var takes = new EditorTakeService(
+            factory, new UiProgress(), [_projectsDir],
+            () => new TtsOptions("local", "cloud", "English", "coral", null));
+
+        Assert.NotNull(await takes.SaveTakeForChunkAsync(chunkId));
+    }
+
     // ---------- EpisodeCostPreflight ----------
 
     [Fact]

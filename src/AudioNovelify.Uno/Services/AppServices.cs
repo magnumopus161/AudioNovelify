@@ -303,7 +303,7 @@ public sealed class AppServices : IAsyncDisposable
             null);
         var takes = new EditorTakeService(
             storage.DbFactory, progress,
-            [wavDir, Path.Combine(projectsDir, "wavs")],
+            [projectsDir, wavDir],
             takeOptions,
             // QA (M1 qa-accessibility): every completed render is inspected and the
             // verdict persisted to <dataDir>\qa\qa-report.json. Pure local NAudio
