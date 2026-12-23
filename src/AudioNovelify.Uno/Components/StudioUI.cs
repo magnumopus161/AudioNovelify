@@ -122,7 +122,8 @@ internal static class StudioUI
         Element body,
         bool scrollableBody = true,
         double? maxWidth = null,
-        Element? contextStrip = null)
+        Element? contextStrip = null,
+        Element? belowHeader = null)
     {
         var titleBlock = string.IsNullOrWhiteSpace(subtitle)
             ? (Element)PageTitle(title)
@@ -142,6 +143,7 @@ internal static class StudioUI
         var headerBar = Border(
                 VStack(0,
                     Border(headerRow).Padding(28, 16),
+                    belowHeader is null ? Empty() : Border(belowHeader).Padding(28, 0, 28, 12),
                     Divider()))
             .Background(StudioTheme.SidebarBg);
 
@@ -205,7 +207,11 @@ internal static class StudioUI
         }
 
         var contextStrip = Wrap(8, 6, crumbItems.ToArray()) with { AlignItems = FlexAlign.Center };
-        return WorkspacePage(sectionTitle, subtitle, actions, status, body, scrollableBody, maxWidth, contextStrip);
+        // Full width under the title, so the five steps fit on one line beside no actions.
+        Element? steps = sectionTitle is "Script" or "Characters & Voices" or "Editor" or "Result"
+            ? Component<WorkflowBar>().WithKey($"workflow-{project.Id}-{sectionTitle}")
+            : null;
+        return WorkspacePage(sectionTitle, subtitle, actions, status, body, scrollableBody, maxWidth, contextStrip, steps);
     }
 
     /// <summary>

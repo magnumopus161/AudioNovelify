@@ -96,6 +96,18 @@ public sealed class SceneSummaryAccumulator
         }
     }
 
+    /// <summary>Adds names the annotator should reuse, e.g. the cast a project already has.</summary>
+    public void AddCharacters(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        foreach (var name in names)
+        {
+            // NARRATOR is not a character the model needs to be told about.
+            if (!string.IsNullOrWhiteSpace(name) && !name.Trim().Equals("NARRATOR", StringComparison.OrdinalIgnoreCase))
+                _characters.Add(name.Trim());
+        }
+    }
+
     /// <summary>Resets all state (e.g. when re-annotating a book from scratch).</summary>
     public void Reset()
     {

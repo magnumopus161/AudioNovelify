@@ -25,6 +25,7 @@ public sealed class EditorComponent : Component
             return ReactorHelpers.NoProjectSelected("Editor", projectCtx.NavigateTo, projectCtx.OpenCreateProject);
 
         var (rows, setRows) = UseState(new List<ScriptRow>());
+        var (unvoiced, setUnvoiced) = UseState<IReadOnlyList<string>>([]);
         var (characters, setCharacters) = UseState(new List<CharacterRow>());
         var (done, setDone) = UseState(0);
         var (total, setTotal) = UseState(0);
@@ -375,6 +376,26 @@ public sealed class EditorComponent : Component
             }
         }
 
+        async Task RequestRenderAsync()
+        {
+            try
+            {
+                var latest = await services.Projects.GetScriptRowsAsync(project.Id);
+                var cast = await services.Projects.GetCharactersAsync(project.Id);
+                var missing = Workflow.UnvoicedSpeakers(
+                    latest.Where(r => r.Status == "pending").Select(r => r.Speaker),
+                    cast.Select(c => new CharacterVoiceProfile(c.Name, c.Voice, c.AliasOf, c.ReferenceWavPath)));
+                if (missing.Count == 0)
+                    await RenderPendingAsync();
+                else
+                    setUnvoiced(missing);
+            }
+            catch (Exception ex)
+            {
+                setStatus($"Queue failed: {ex.Message}");
+            }
+        }
+
         async Task RetryErrorsAsync()
         {
             try
@@ -530,7 +551,7 @@ public sealed class EditorComponent : Component
             Button("Redo", () => _ = UndoOrRedoAsync(true)).SecondaryButton().IsEnabled(services.Undo.CanRedoFor(project.Id) && !isRendering),
             isRendering
                 ? Button("Cancel Render", CancelRender).DangerButton()
-                : Button("Render Pending", () => _ = RenderPendingAsync()).PrimaryButton());
+                : Button("Render Pending", () => _ = RequestRenderAsync()).PrimaryButton());
 
         var doneCount = rows.Count(r => r.Status == "done");
         var pendingCount = rows.Count(r => r.Status == "pending");
@@ -546,6 +567,20 @@ public sealed class EditorComponent : Component
                 (GridSize.Auto, StudioUI.Badge($"{percent}% ({done}/{total})", total > 0 && done >= total ? BadgeTone.Success : BadgeTone.Accent))),
             Progress(percent)
         ));
+
+        Element voiceWarning = unvoiced.Count == 0
+            ? Empty()
+            : StudioUI.Panel(VStack(8,
+                StudioUI.BodyText($"{unvoiced.Count} character(s) have no voice: {string.Join(", ", unvoiced.Take(8))}"
+                    + $"{(unvoiced.Count > 8 ? ", ..." : "")}. They would be read with the default voice '{fallback}'."),
+                HStack(8,
+                    Button("Assign voices", () => projectCtx.NavigateTo("voices")).PrimaryButton(),
+                    Button("Render with default voice", () =>
+                    {
+                        setUnvoiced([]);
+                        _ = RenderPendingAsync();
+                    }).SecondaryButton(),
+                    Button("Cancel", () => setUnvoiced([])).SecondaryButton())));
 
         var voiceResolver = new CharacterVoiceResolverInstance(charProfiles, fallback);
         Element queueBody = rows.Count == 0
@@ -631,7 +666,9 @@ public sealed class EditorComponent : Component
             actions,
             status,
             StudioUI.Rows(14,
-                (GridSize.Auto, progressPanel),
+                (GridSize.Auto, unvoiced.Count == 0
+                    ? progressPanel
+                    : VStack(14, voiceWarning, progressPanel)),
                 (GridSize.Star(1), queueBody)),
             scrollableBody: false);
 

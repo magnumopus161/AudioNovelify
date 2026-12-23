@@ -72,8 +72,8 @@ public sealed class UiTests : IDisposable
         app.SetText(BookText);
 
         // Anything that changes the page's state re-renders it. With no rows yet,
-        // Review Script does nothing but set the status line.
-        app.Click("Review Script");
+        // Review Emotions does nothing but set the status line.
+        app.Click("Review Emotions (optional)");
         app.WaitForText("No script rows to review.");
         var shown = Normalize(app.ReadText());
         app.Click("Save Text");
@@ -130,6 +130,8 @@ public sealed class UiTests : IDisposable
         app.WaitForText(EditorPage);
         app.WaitForText("Pending: 2");
         app.Click("Render Pending");
+        // A fresh script has no voices assigned yet, so the Editor asks first.
+        app.Click("Render with default voice");
         app.WaitForText("Done: 2");
 
         app.Click("Result");

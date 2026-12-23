@@ -1,3 +1,4 @@
+using AudioNovelify.AnnotationStudio;
 using AudioNovelify.BookImport;
 using AudioNovelify.Infrastructure;
 using AudioNovelify.UI;
@@ -201,10 +202,15 @@ public sealed class ScriptComponent : Component
                     ? await memory.SeedAnnotationAsync(project.Id, ct)
                     : null;
 
+                // Tell the model the cast the project already has, so it does not invent variants.
+                var cast = (await services.Projects.GetCharactersAsync(project.Id)).Select(c => c.Name).ToList();
+                var known = seed ?? new SceneSummaryAccumulator();
+                known.AddCharacters(cast);
+
                 // Splitting and parsing a novel is CPU work; keep it off the UI thread.
                 IProgress<string> progress = new Progress<string>(setStatus);
                 var result = await Task.Run(() => ScriptAnnotationService.AnnotateAsync(
-                    services.Llm, text, targets, settings, seed, progress.Report, ct), ct);
+                    services.Llm, text, targets, settings, known, progress.Report, ct), ct);
                 ct.ThrowIfCancellationRequested();
                 if (result.Chunks.Count == 0)
                     throw new InvalidOperationException("Annotation produced no chunks; the script was not changed.");
@@ -263,7 +269,10 @@ public sealed class ScriptComponent : Component
                 services.LogError(
                     $"Annotation run [project={project.Id}]: {result.SectionCount} sections, "
                     + $"{result.Chunks.Count} chunks, {attribution.Trim()}, fullLlm={cfg.UseFullLlmAnnotation}.");
-                setStatus($"Generated {result.Chunks.Count} chunks for '{project.Name}' across {result.SectionCount} scene(s).{notes}{attribution}");
+                var added = (await services.Projects.GetCharactersAsync(project.Id))
+                    .Count(c => !cast.Contains(c.Name, StringComparer.OrdinalIgnoreCase));
+                setStatus($"Generated {result.Chunks.Count} chunks for '{project.Name}' across {result.SectionCount} scene(s), "
+                    + $"{added} new character(s). Next: step 3, review characters and assign voices.{notes}{attribution}");
             });
         }
 
@@ -311,7 +320,7 @@ public sealed class ScriptComponent : Component
                 : Empty(),
             ReactorHelpers.BrowseFileButton("Import book...", path => _ = ImportAsync(path), isEnabled: idle && draft.IsLoaded),
             Button("Save Text", () => _ = SaveSourceTextAsync()).SecondaryButton().IsEnabled(idle && draft.IsLoaded),
-            Button("Review Script", () => _ = ReviewAsync()).SecondaryButton().IsEnabled(idle),
+            Button("Review Emotions (optional)", () => _ = ReviewAsync()).SecondaryButton().IsEnabled(idle),
             Button("Generate Annotated Script", () => _ = GenerateAsync(null)).PrimaryButton().IsEnabled(idle && draft.IsLoaded));
 
         // The box is rebuilt for each generation, so its callback can only write to the page it shows.

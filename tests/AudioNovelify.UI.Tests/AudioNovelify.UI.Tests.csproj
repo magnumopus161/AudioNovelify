@@ -25,6 +25,7 @@
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\AudioSourcePlanner.cs" Link="Linked\AudioSourcePlanner.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\EditorTakeService.cs" Link="Linked\EditorTakeService.cs" />
     <Compile Include="..\..\src\AudioNovelify.Uno\Services\ResultExports.cs" Link="Linked\ResultExports.cs" />
+    <Compile Include="..\..\src\AudioNovelify.Uno\Services\Workflow.cs" Link="Linked\Workflow.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AudioNovelify.UI\AudioNovelify.UI.csproj" />

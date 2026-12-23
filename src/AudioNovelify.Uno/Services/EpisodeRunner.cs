@@ -368,6 +368,9 @@ public sealed class EpisodeRunner
             var memory = new SeriesMemoryStore(_dbFactory);
             var seed = await memory.SeedAnnotationAsync(context.ProjectId, ct);
 
+            var known = seed ?? new SceneSummaryAccumulator();
+            known.AddCharacters((await _projects.GetCharactersAsync(context.ProjectId, _ct)).Select(c => c.Name));
+
             var runner = new SectionAnnotationRunner(_llm);
             var preamble = _config.AnnotatePromptPath;
             var state = await runner.AnnotateAsync(
@@ -376,7 +379,7 @@ public sealed class EpisodeRunner
                 string.IsNullOrWhiteSpace(preamble) ? null : preamble,
                 onProgress: null,
                 useFullLlm: _config.UseFullLlmAnnotation,
-                seedAccumulator: seed,
+                seedAccumulator: known,
                 ct: _ct);
             var result = state.Result;
 
