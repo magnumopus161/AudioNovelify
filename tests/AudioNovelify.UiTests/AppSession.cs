@@ -35,6 +35,8 @@ internal sealed class AppSession : IDisposable
             TtsModel = "fake-model",
             UseFullLlmAnnotation = true,
         }));
+        // A fresh data directory is a first run; skip onboarding so tests start on Projects.
+        File.WriteAllText(Path.Combine(DataDir, "onboarding-done"), "");
     }
 
     public FakeProviderServer Providers { get; } = new();

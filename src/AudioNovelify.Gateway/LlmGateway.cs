@@ -6,7 +6,7 @@ namespace AudioNovelify.Gateway;
 
 /// <summary>
 /// Unified LLM client supporting OpenAI-compatible HTTP endpoints and authenticated local agent CLIs
-/// (<c>codex</c>, <c>opencode</c>, and <c>agy</c>).
+/// (<c>codex</c>, <c>opencode</c>, <c>agy</c>, and <c>claude</c>).
 /// </summary>
 public sealed class LlmGateway : ILlmCompletionClient
 {
@@ -81,6 +81,7 @@ public sealed class LlmGateway : ILlmCompletionClient
             LlmProviderKind.CodexCli => CompleteCodexAsync(settings, systemPrompt, userPrompt, ct),
             LlmProviderKind.OpenCodeCli => CompleteOpenCodeAsync(settings, systemPrompt, userPrompt, ct),
             LlmProviderKind.AntigravityCli => CompleteAntigravityAsync(settings, systemPrompt, userPrompt, ct),
+            LlmProviderKind.ClaudeCli => CompleteClaudeAsync(settings, systemPrompt, userPrompt, ct),
             _ => _openAiClient.CompleteAsync(systemPrompt, userPrompt, temperature, ct),
         };
     }
@@ -103,6 +104,7 @@ public sealed class LlmGateway : ILlmCompletionClient
                 LlmProviderKind.CodexCli => await ListCodexModelsAsync(settings, linked.Token),
                 LlmProviderKind.OpenCodeCli => await ListOpenCodeModelsAsync(settings, linked.Token),
                 LlmProviderKind.AntigravityCli => await ListAntigravityModelsAsync(settings, linked.Token),
+                LlmProviderKind.ClaudeCli => await ListClaudeModelsAsync(settings, linked.Token),
                 _ => await ListOpenAiModelsAsync(settings, linked.Token),
             };
         }
@@ -135,6 +137,7 @@ public sealed class LlmGateway : ILlmCompletionClient
             LlmProviderKind.CodexCli => await CheckCodexStatusAsync(settings, ct),
             LlmProviderKind.OpenCodeCli => await CheckOpenCodeStatusAsync(settings, ct),
             LlmProviderKind.AntigravityCli => await CheckAntigravityStatusAsync(settings, ct),
+            LlmProviderKind.ClaudeCli => await CheckClaudeStatusAsync(settings, ct),
             _ => await CheckOpenAiStatusAsync(settings, ct),
         };
     }
@@ -159,6 +162,7 @@ public sealed class LlmGateway : ILlmCompletionClient
             LlmProviderKind.CodexCli => ["login"],
             LlmProviderKind.OpenCodeCli => ["auth", "login", "--standalone"],
             LlmProviderKind.AntigravityCli => [],
+            LlmProviderKind.ClaudeCli => ["auth", "login"],
             _ => [],
         };
 
@@ -238,6 +242,13 @@ public sealed class LlmGateway : ILlmCompletionClient
                 var exe = _executableResolver(settings.Provider, settings.CliExecutablePath);
                 if (exe is not null)
                     await RunHeadlessAsync(exe, ["logout"], null, BuildCodexEnvironment(), ct);
+                return await CheckStatusAsync(settings, ct);
+            }
+            case LlmProviderKind.ClaudeCli:
+            {
+                var exe = _executableResolver(settings.Provider, settings.CliExecutablePath);
+                if (exe is not null)
+                    await RunHeadlessAsync(exe, ["auth", "logout"], null, null, ct);
                 return await CheckStatusAsync(settings, ct);
             }
             case LlmProviderKind.OpenCodeCli:
@@ -519,6 +530,107 @@ public sealed class LlmGateway : ILlmCompletionClient
         return models.Count > 0
             ? new ModelDiscoveryResult(models)
             : new ModelDiscoveryResult([], "No Antigravity models returned.");
+    }
+
+    // Claude Code has no model-listing command. The catalog comes back from the same "initialize"
+    // control request the Agent SDK uses, which makes no model call and costs nothing.
+    private async Task<ModelDiscoveryResult> ListClaudeModelsAsync(LlmProviderSettings settings, CancellationToken ct)
+    {
+        var exe = _executableResolver(LlmProviderKind.ClaudeCli, settings.CliExecutablePath);
+        if (exe is null)
+            return new ModelDiscoveryResult([], "Claude Code CLI not found.");
+
+        string[] args =
+        [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--tools", "",
+        ];
+        const string request = """{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}""";
+        var result = await RunHeadlessAsync(exe, args, request + "\n", null, ct);
+
+        var models = LlmJsonHelper.ParseClaudeModels(result.StdOut);
+        if (models.Count > 0)
+            return new ModelDiscoveryResult(models);
+
+        return new ModelDiscoveryResult(
+            [],
+            result.ExitCode != 0 ? ExtractCliErrorDetail(result.StdErr, string.Empty) : "No Claude models returned.");
+    }
+
+    private async Task<string> CompleteClaudeAsync(
+        LlmProviderSettings settings,
+        string systemPrompt,
+        string userPrompt,
+        CancellationToken ct)
+    {
+        var exe = RequireExecutable(LlmProviderKind.ClaudeCli, settings.CliExecutablePath, "npm i -g @anthropic-ai/claude-code");
+        // --safe-mode keeps the user's hooks, plugins and CLAUDE.md out of the output,
+        // and --tools "" makes this a plain text completion with no file or shell access.
+        var args = new List<string>
+        {
+            "-p",
+            "--output-format", "json",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--system-prompt", "You process text for an audiobook app. Follow the instructions and output only what they ask for.",
+            "--tools", "",
+        };
+
+        if (!string.IsNullOrWhiteSpace(settings.Model))
+        {
+            args.Add("--model");
+            args.Add(settings.Model.Trim());
+        }
+
+        var result = await RunHeadlessAsync(exe, args, CombinePrompts(systemPrompt, userPrompt), null, ct);
+        if (result.ExitCode != 0)
+        {
+            var detail = ExtractCliErrorDetail(result.StdErr, result.StdOut);
+            throw new InvalidOperationException($"Claude Code CLI failed (exit {result.ExitCode}): {detail}");
+        }
+
+        return LlmJsonHelper.ParseClaudeJsonOutput(result.StdOut);
+    }
+
+    private async Task<LlmAuthStatus> CheckClaudeStatusAsync(LlmProviderSettings settings, CancellationToken ct)
+    {
+        var exe = _executableResolver(LlmProviderKind.ClaudeCli, settings.CliExecutablePath);
+        if (exe is null)
+        {
+            return new LlmAuthStatus(
+                CliFound: false,
+                IsAuthenticated: false,
+                Summary: "Claude Code CLI not found. Click Install Claude Code CLI below.");
+        }
+
+        try
+        {
+            var result = await RunHeadlessAsync(exe, ["auth", "status"], null, null, ct);
+            // The status payload carries account details, so report only the signed-in state.
+            var signedIn = result.ExitCode == 0;
+            return new LlmAuthStatus(
+                CliFound: true,
+                IsAuthenticated: signedIn,
+                Summary: signedIn ? "Logged in to Claude Code" : "Not signed in. Click Login to authenticate.",
+                ExecutablePath: exe);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new LlmAuthStatus(
+                CliFound: true,
+                IsAuthenticated: false,
+                Summary: $"Unable to query Claude status ({ex.Message}).",
+                ExecutablePath: exe);
+        }
     }
 
     private async Task<string> CompleteCodexAsync(
@@ -980,6 +1092,14 @@ public sealed class LlmGateway : ILlmCompletionClient
                     ? (bashAgy, ["-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"], null)
                     : (null, [], "bash was not found to run the Antigravity installer.");
 
+            case LlmProviderKind.ClaudeCli:
+            {
+                var npm = _toolResolver("npm");
+                return npm is not null
+                    ? (npm, BuildNpmGlobalInstallArgs("@anthropic-ai/claude-code"), null)
+                    : (null, [], "npm was not found. Install Node.js (npm) first, then try again.");
+            }
+
             case LlmProviderKind.CodexCli:
             {
                 var npm = _toolResolver("npm");
@@ -1174,6 +1294,7 @@ public sealed class LlmGateway : ILlmCompletionClient
                 LlmProviderKind.CodexCli => ["codex.exe", "codex.cmd", "codex.bat"],
                 LlmProviderKind.OpenCodeCli => ["opencode.exe", "opencode.cmd", "opencode.bat"],
                 LlmProviderKind.AntigravityCli => ["agy.exe", "agy.cmd", "agy.bat"],
+                LlmProviderKind.ClaudeCli => ["claude.exe", "claude.cmd", "claude.bat"],
                 _ => [],
             };
         }
@@ -1183,6 +1304,7 @@ public sealed class LlmGateway : ILlmCompletionClient
             LlmProviderKind.CodexCli => ["codex"],
             LlmProviderKind.OpenCodeCli => ["opencode"],
             LlmProviderKind.AntigravityCli => ["agy"],
+            LlmProviderKind.ClaudeCli => ["claude"],
             _ => [],
         };
     }

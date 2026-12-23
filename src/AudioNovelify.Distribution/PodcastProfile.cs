@@ -22,17 +22,21 @@ public sealed class PodcastProfile : IExportProfile
     private readonly string _feedUrl;
     private readonly string _channelDescription;
     private readonly string? _sceneImagePath;
+    private readonly string _ffmpegPath;
 
     /// <param name="runner">ffmpeg process seam (real or test double).</param>
     /// <param name="feedUrl">Public URL the feed will be served from (channel link + enclosure base).</param>
     /// <param name="channelDescription">Series description for the RSS channel.</param>
     /// <param name="sceneImagePath">Optional scene image for cover art; null falls back to solid color.</param>
+    /// <param name="ffmpegPath">ffmpeg executable; null or blank resolves from PATH.</param>
     public PodcastProfile(
         IFfmpegProcessRunner runner,
         string feedUrl,
         string channelDescription = "",
-        string? sceneImagePath = null)
+        string? sceneImagePath = null,
+        string? ffmpegPath = null)
     {
+        _ffmpegPath = string.IsNullOrWhiteSpace(ffmpegPath) ? "ffmpeg" : ffmpegPath;
         ArgumentException.ThrowIfNullOrWhiteSpace(feedUrl);
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _feedUrl = feedUrl;
@@ -73,7 +77,7 @@ public sealed class PodcastProfile : IExportProfile
         var mp3Path = Path.Combine(ctx.OutputFolder, $"ep{episode.EpisodeNumber:00}.mp3");
 
         // Pass 1: measure against the podcast target (-16 LUFS).
-        var measureArgs = MasteringProfile.BuildMeasureArgs("ffmpeg", ctx.SourceAudioPath);
+        var measureArgs = MasteringProfile.BuildMeasureArgs(_ffmpegPath, ctx.SourceAudioPath);
         var measure = await _runner.RunAsync(measureArgs, ct);
         if (measure.ExitCode != 0)
             return new ManifestStepResult("master-audio", false, Error: $"Measure pass failed (exit={measure.ExitCode}).");
@@ -96,7 +100,7 @@ public sealed class PodcastProfile : IExportProfile
         // Pass 2: apply + encode MP3 with ID3 tags.
         var target = MasteringProfile.DefaultTarget;
         var applyArgs = MasteringProfile.BuildApplyArgs(
-            "ffmpeg", ctx.SourceAudioPath, mp3Path, measured, target,
+            _ffmpegPath, ctx.SourceAudioPath, mp3Path, measured, target,
             title: episode.Title,
             artist: episode.Series,
             album: episode.Series,
@@ -143,12 +147,12 @@ public sealed class PodcastProfile : IExportProfile
         var kind = "placeholder";
         if (_sceneImagePath is not null && File.Exists(_sceneImagePath))
         {
-            args = PodcastFfmpegCommands.BuildCoverArtFromImageArgs("ffmpeg", _sceneImagePath, coverPath);
+            args = PodcastFfmpegCommands.BuildCoverArtFromImageArgs(_ffmpegPath, _sceneImagePath, coverPath);
             kind = "from-scene-image";
         }
         else
         {
-            args = PodcastFfmpegCommands.BuildSolidColorCoverArgs("ffmpeg", coverPath);
+            args = PodcastFfmpegCommands.BuildSolidColorCoverArgs(_ffmpegPath, coverPath);
         }
 
         var result = await _runner.RunAsync(args, ct);

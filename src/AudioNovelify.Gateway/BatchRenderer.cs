@@ -166,6 +166,7 @@ public sealed class BatchRenderer
                     {
                         Voice = resolved.Voice,
                         ReferenceWavPath = resolved.ReferenceWavPath,
+                        Language = string.IsNullOrWhiteSpace(item.Lang) ? job.Options.Language : item.Lang,
                     };
                     var chunk = new ScriptChunk(
                         item.Id,
@@ -325,7 +326,8 @@ public sealed class BatchRenderer
                 r.Instruct,
                 r.PauseAfterMs,
                 r.ProjectId,
-                r.Status))
+                r.Status,
+                r.Lang))
             .ToListAsync(ct);
 
         IReadOnlyList<CharacterVoiceProfile> profiles;
@@ -397,5 +399,6 @@ public sealed class BatchRenderer
         string Instruct,
         int? PauseAfterMs,
         int? ProjectId,
-        string Status);
+        string Status,
+        string? Lang);
 }

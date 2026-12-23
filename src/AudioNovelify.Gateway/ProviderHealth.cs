@@ -390,6 +390,7 @@ public sealed class ProviderHealth
             LlmProviderKind.CodexCli => (settings.CliExecutablePath, ["login", "status"]),
             LlmProviderKind.OpenCodeCli => (settings.CliExecutablePath, ["auth", "list", "--standalone"]),
             LlmProviderKind.AntigravityCli => (settings.CliExecutablePath, ["--version"]),
+            LlmProviderKind.ClaudeCli => (settings.CliExecutablePath, ["auth", "status"]),
             _ => (null, []),
         };
 

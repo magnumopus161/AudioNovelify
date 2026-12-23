@@ -1,5 +1,7 @@
 using AudioNovelify.Core;
 using AudioNovelify.Gateway;
+using AudioNovelify.Infrastructure;
+using AudioNovelify.UI;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Xaml;
@@ -113,6 +115,18 @@ public sealed class TranslateComponent : Component
                     await services.Projects.ReplaceScriptAsync(
                         copy.Id, translated.Select(t => t.Chunk with { Id = 0 }).ToList());
 
+                    string? CopyReference(string? source, int copyId)
+                    {
+                        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+                            return source;
+
+                        var folder = Path.Combine(StoragePaths.ProjectRootDir(services.ProjectsDir, copyId), "reference-voices");
+                        Directory.CreateDirectory(folder);
+                        var target = Path.Combine(folder, Path.GetFileName(source));
+                        File.Copy(source, target, overwrite: true);
+                        return target;
+                    }
+
                     // Carry each voice over to the (possibly renamed) speaker.
                     foreach (var c in await services.Projects.GetCharactersAsync(project.Id))
                     {
@@ -123,7 +137,7 @@ public sealed class TranslateComponent : Component
                             bible.LookupTargetName(c.AliasOf) ?? c.AliasOf,
                             c.PersonaDescription,
                             c.SampleText,
-                            c.ReferenceWavPath,
+                            CopyReference(c.ReferenceWavPath, copy.Id),
                             c.Notes);
                     }
 

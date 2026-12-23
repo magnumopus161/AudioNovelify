@@ -3,6 +3,7 @@ using Microsoft.UI.Reactor;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Xaml;
 using static Microsoft.UI.Reactor.Factories;
+using WinUI = Microsoft.UI.Xaml.Controls;
 
 namespace AudioNovelify.Uno.Components;
 
@@ -27,6 +28,7 @@ public sealed class SetupComponent : Component
         LlmProviderKind.CodexCli,
         LlmProviderKind.OpenCodeCli,
         LlmProviderKind.AntigravityCli,
+        LlmProviderKind.ClaudeCli,
     ];
 
     private static readonly string[] LlmProviderLabels =
@@ -37,6 +39,7 @@ public sealed class SetupComponent : Component
         LlmProviderKind.CodexCli => "Login with Codex",
         LlmProviderKind.OpenCodeCli => "Login with OpenCode",
         LlmProviderKind.AntigravityCli => "Login with Antigravity",
+        LlmProviderKind.ClaudeCli => "Login with Claude",
         _ => "Login",
     };
 
@@ -45,6 +48,7 @@ public sealed class SetupComponent : Component
         LlmProviderKind.CodexCli => "Install Codex CLI",
         LlmProviderKind.OpenCodeCli => "Install OpenCode CLI",
         LlmProviderKind.AntigravityCli => "Install Antigravity CLI",
+        LlmProviderKind.ClaudeCli => "Install Claude Code CLI",
         _ => "Install CLI",
     };
 
@@ -94,18 +98,17 @@ public sealed class SetupComponent : Component
         var (ttsModels, setTtsModels) = UseState(Array.Empty<string>());
         var (ttsModelsBusy, setTtsModelsBusy) = UseState(false);
         var (ttsModelsHint, setTtsModelsHint) = UseState("");
-        var (ttsCustomModelMode, setTtsCustomModelMode) = UseState(false);
 
         var (llmModels, setLlmModels) = UseState(Array.Empty<string>());
         var (llmModelsBusy, setLlmModelsBusy) = UseState(false);
         var (llmModelsHint, setLlmModelsHint) = UseState("");
-        var (llmCustomModelMode, setLlmCustomModelMode) = UseState(false);
 
         // Mutable counters/flags held in refs (not state) so async callbacks can
         // read and write them without triggering re-renders. Refs are shared
         // across renders, which is what makes them safe for in-flight callbacks.
         var ttsModelReqId = UseRef(0);
         var llmModelReqId = UseRef(0);
+        var llmAuthReqId = UseRef(0);
         var disposedRef = UseRef(true);
 
         static int IncrementReq(Ref<int> r)
@@ -279,15 +282,16 @@ public sealed class SetupComponent : Component
 
             async Task LoadInitialLlmStatusAsync()
             {
+                var reqId = IncrementReq(llmAuthReqId);
                 try
                 {
                     var initial = await services.Llm.CheckStatusAsync(BuildCurrentLlmSettings());
-                    if (!disposedRef.Current)
+                    if (!disposedRef.Current && reqId == llmAuthReqId.Current)
                         setLlmAuth(initial);
                 }
                 catch (Exception ex)
                 {
-                    if (!disposedRef.Current)
+                    if (!disposedRef.Current && reqId == llmAuthReqId.Current)
                         setLlmAuth(new LlmAuthStatus(false, false, $"Status check failed: {ex.Message}"));
                 }
             }
@@ -305,6 +309,7 @@ public sealed class SetupComponent : Component
 
         async Task CheckLlmAuthAsync(LlmProviderSettings settings, bool updateBanner = false)
         {
+            var reqId = IncrementReq(llmAuthReqId);
             setIsAuthBusy(true);
             if (updateBanner)
                 setStatus("Checking LLM provider status...");
@@ -312,21 +317,26 @@ public sealed class SetupComponent : Component
             try
             {
                 var checkedStatus = await services.Llm.CheckStatusAsync(settings);
+                if (reqId != llmAuthReqId.Current)
+                    return;
                 setLlmAuth(checkedStatus);
                 if (updateBanner)
                     setStatus(checkedStatus.Summary);
-                _ = RefreshLlmModelsAsync(settings);
             }
             catch (Exception ex)
             {
-                if (updateBanner)
+                if (updateBanner && reqId == llmAuthReqId.Current)
                     setStatus($"Status check failed: {ex.Message}");
             }
             finally
             {
-                setIsAuthBusy(false);
+                if (reqId == llmAuthReqId.Current)
+                    setIsAuthBusy(false);
             }
         }
+
+        Task CheckAndRefreshLlmAsync(LlmProviderSettings settings) =>
+            Task.WhenAll(CheckLlmAuthAsync(settings, updateBanner: true), RefreshLlmModelsAsync(settings));
 
         void OnTtsProviderChanged(int idx)
         {
@@ -354,7 +364,6 @@ public sealed class SetupComponent : Component
             setTtsModel(nextModel);
             setVoice(nextVoice);
             setTtsModels([]);
-            setTtsCustomModelMode(false);
             _ = RefreshTtsModelsAsync(BuildCurrentTtsSettings(
                 providerOverride: nextProviderKey,
                 baseUrlOverride: nextBaseUrl,
@@ -373,27 +382,15 @@ public sealed class SetupComponent : Component
                 return;
 
             var nextKey = LlmProviderSettings.ToConfigKey(nextKind);
-            var nextModel = llmModel;
-            if (!LlmProviderSettings.IsCliProvider(prevKind)
-                && LlmProviderSettings.IsCliProvider(nextKind)
-                && string.Equals(llmModel.Trim(), "qwen", StringComparison.OrdinalIgnoreCase))
-            {
-                nextModel = "";
-                setLlmModel("");
-            }
-            else if (LlmProviderSettings.IsCliProvider(prevKind)
-                && !LlmProviderSettings.IsCliProvider(nextKind)
-                && string.IsNullOrWhiteSpace(llmModel))
-            {
-                nextModel = "qwen";
-                setLlmModel("qwen");
-            }
+            var nextModel = LlmProviderSettings.IsCliProvider(nextKind) ? "" : "qwen";
+            setLlmModel(nextModel);
 
             setLlmProvider(nextKey);
+            // A custom executable path belongs to the CLI it was picked for.
+            setLlmCliPath("");
             setLlmAuth(null);
             setLlmModels([]);
-            setLlmCustomModelMode(false);
-            var nextSettings = BuildCurrentLlmSettings(providerOverride: nextKey, modelOverride: nextModel);
+            var nextSettings = BuildCurrentLlmSettings(providerOverride: nextKey, modelOverride: nextModel, cliPathOverride: "");
             _ = CheckLlmAuthAsync(nextSettings);
             _ = RefreshLlmModelsAsync(nextSettings);
         }
@@ -605,9 +602,6 @@ public sealed class SetupComponent : Component
                 detectedModels: ttsModels,
                 isLoading: ttsModelsBusy,
                 hint: ttsModelsHint,
-                allowDefaultEmpty: false,
-                isCustomMode: ttsCustomModelMode,
-                setCustomMode: setTtsCustomModelMode,
                 onRefresh: () => _ = RefreshTtsModelsAsync(BuildCurrentTtsSettings(), updateBanner: true),
                 controlsDisabled: isBusy),
             TextBox(voice, setVoice,
@@ -634,14 +628,14 @@ public sealed class SetupComponent : Component
                 Button(GetInstallButtonLabel(llmKind), () => _ = InstallLlmCliAsync())
                     .PrimaryButton()
                     .IsEnabled(!isBusy),
-                Button("Check Status", () => _ = CheckLlmAuthAsync(BuildCurrentLlmSettings(), updateBanner: true))
+                Button("Check Status", () => _ = CheckAndRefreshLlmAsync(BuildCurrentLlmSettings()))
                     .SecondaryButton()
                     .IsEnabled(!isBusy))
             : HStack(8,
                 Button(GetLoginButtonLabel(llmKind), () => _ = LoginLlmAsync())
                     .PrimaryButton()
                     .IsEnabled(!isBusy),
-                Button("Check Status", () => _ = CheckLlmAuthAsync(BuildCurrentLlmSettings(), updateBanner: true))
+                Button("Check Status", () => _ = CheckAndRefreshLlmAsync(BuildCurrentLlmSettings()))
                     .SecondaryButton()
                     .IsEnabled(!isBusy),
                 llmAuth is { SupportsLogout: true, IsAuthenticated: true }
@@ -662,9 +656,6 @@ public sealed class SetupComponent : Component
                     detectedModels: llmModels,
                     isLoading: llmModelsBusy,
                     hint: llmModelsHint,
-                    allowDefaultEmpty: true,
-                    isCustomMode: llmCustomModelMode,
-                    setCustomMode: setLlmCustomModelMode,
                     onRefresh: () => _ = RefreshLlmModelsAsync(BuildCurrentLlmSettings(), updateBanner: true),
                     controlsDisabled: isBusy),
                 StudioUI.PathInputRow(
@@ -676,8 +667,7 @@ public sealed class SetupComponent : Component
                     {
                         setLlmCliPath(picked);
                         var updated = BuildCurrentLlmSettings(cliPathOverride: picked);
-                        _ = CheckLlmAuthAsync(updated, updateBanner: true);
-                        _ = RefreshLlmModelsAsync(updated);
+                        _ = CheckAndRefreshLlmAsync(updated);
                     },
                     isEnabled: !isBusy))
             : VStack(12,
@@ -691,13 +681,10 @@ public sealed class SetupComponent : Component
                     detectedModels: llmModels,
                     isLoading: llmModelsBusy,
                     hint: llmModelsHint,
-                    allowDefaultEmpty: false,
-                    isCustomMode: llmCustomModelMode,
-                    setCustomMode: setLlmCustomModelMode,
                     onRefresh: () => _ = RefreshLlmModelsAsync(BuildCurrentLlmSettings(), updateBanner: true),
                     controlsDisabled: isBusy),
                 HStack(0,
-                    Button("Test LLM Connection", () => _ = CheckLlmAuthAsync(BuildCurrentLlmSettings(), updateBanner: true))
+                    Button("Test LLM Connection", () => _ = CheckAndRefreshLlmAsync(BuildCurrentLlmSettings()))
                         .SecondaryButton()
                         .IsEnabled(!isBusy)));
 
@@ -807,82 +794,32 @@ public sealed class SetupComponent : Component
         string[] detectedModels,
         bool isLoading,
         string hint,
-        bool allowDefaultEmpty,
-        bool isCustomMode,
-        Action<bool> setCustomMode,
         Action onRefresh,
         bool controlsDisabled)
     {
-        var refreshButton = Button(isLoading ? "..." : "Refresh", onRefresh)
-            .SecondaryButton()
-            .IsEnabled(!controlsDisabled && !isLoading);
+        var picker = (AutoSuggestBox(currentModel ?? string.Empty, setModel, setModel) with
+            {
+                Suggestions = ModelSearch.Filter(detectedModels, currentModel),
+                PlaceholderText = placeholder,
+                OnSuggestionChosen = setModel,
+            })
+            .AutomationName(header)
+            .HAlign(HorizontalAlignment.Stretch)
+            .OnMount(el =>
+            {
+                var box = (WinUI.AutoSuggestBox)el;
+                box.GotFocus += (_, _) => box.IsSuggestionListOpen = true;
+            });
 
         var items = new List<Element>
         {
             StudioUI.FieldLabel(header),
+            StudioUI.Columns(8,
+                (GridSize.Star(1), picker),
+                (GridSize.Auto, Button(isLoading ? "..." : "Refresh", onRefresh)
+                    .SecondaryButton()
+                    .IsEnabled(!controlsDisabled && !isLoading))),
         };
-
-        if (detectedModels.Length > 0)
-        {
-            var options = new List<(string Label, string Value, bool IsCustom)>();
-            if (allowDefaultEmpty)
-                options.Add(("(Default — CLI decides)", string.Empty, IsCustom: false));
-
-            foreach (var model in detectedModels)
-                options.Add((model, model, IsCustom: false));
-
-            options.Add(("Custom model...", string.Empty, IsCustom: true));
-
-            var trimmedCurrent = (currentModel ?? string.Empty).Trim();
-            var matchedIndex = -1;
-            for (var i = 0; i < options.Count - 1; i++)
-            {
-                if (!options[i].IsCustom
-                    && !string.IsNullOrEmpty(options[i].Value)
-                    && string.Equals(options[i].Value, trimmedCurrent, StringComparison.OrdinalIgnoreCase))
-                {
-                    matchedIndex = i;
-                    break;
-                }
-            }
-
-            var showCustomBox = isCustomMode || (!string.IsNullOrEmpty(trimmedCurrent) && matchedIndex < 0);
-            var selectedIndex = showCustomBox
-                ? options.Count - 1
-                : matchedIndex >= 0
-                    ? matchedIndex
-                    : 0;
-
-            var labels = options.Select(o => o.Label).ToArray();
-            var combo = ComboBox(labels, selectedIndex, idx =>
-            {
-                if (idx < 0 || idx >= options.Count)
-                    return;
-
-                var chosen = options[idx];
-                if (chosen.IsCustom)
-                {
-                    setCustomMode(true);
-                    return;
-                }
-
-                setCustomMode(false);
-                setModel(chosen.Value);
-            }).StudioInput().HAlign(HorizontalAlignment.Stretch);
-
-            items.Add(StudioUI.Columns(8,
-                (GridSize.Star(1), combo),
-                (GridSize.Auto, refreshButton)));
-
-            if (showCustomBox)
-                items.Add(TextBox(currentModel ?? string.Empty, setModel, placeholderText: placeholder).StudioInput());
-        }
-        else
-        {
-            items.Add(StudioUI.Columns(8,
-                (GridSize.Star(1), TextBox(currentModel ?? string.Empty, setModel, placeholderText: placeholder).StudioInput()),
-                (GridSize.Auto, refreshButton)));
-        }
 
         if (!string.IsNullOrWhiteSpace(hint))
             items.Add(StudioUI.MicroText(hint));

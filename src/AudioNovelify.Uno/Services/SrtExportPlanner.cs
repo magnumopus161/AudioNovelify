@@ -44,6 +44,30 @@ public static class SrtExportPlanner
     }
 
     /// <summary>
+    /// Audiobook chapter marks: where each book chapter starts on the merged timeline.
+    /// <paramref name="chapterIndexes"/> is parallel to <paramref name="chunks"/>; a script
+    /// without chapters gets a single mark named <paramref name="fallbackTitle"/>.
+    /// </summary>
+    public static IReadOnlyList<(string Title, TimeSpan Start)> PlanChapters(
+        IReadOnlyList<ScriptChunk> chunks,
+        IReadOnlyList<int> durationsMs,
+        IReadOnlyList<int?> chapterIndexes,
+        string fallbackTitle)
+    {
+        var starts = Timeline.ComputeStarts(chunks, durationsMs);
+        var marks = new List<(string Title, TimeSpan Start)>();
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            if (i > 0 && chapterIndexes[i] == chapterIndexes[i - 1])
+                continue;
+
+            var title = chapterIndexes[i] is int chapter ? $"Chapter {chapter + 1}" : fallbackTitle;
+            marks.Add((title, TimeSpan.FromMilliseconds(starts[i])));
+        }
+        return marks;
+    }
+
+    /// <summary>
     /// Renders the SRT sidecar text from measured/predicted durations.
     /// Timing rules match the merge path (same <see cref="OutputPlan"/> duration
     /// estimate and Timeline gap rules), so cues stay in sync with the audio.

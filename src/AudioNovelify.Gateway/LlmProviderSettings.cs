@@ -9,6 +9,7 @@ public enum LlmProviderKind
     CodexCli,
     OpenCodeCli,
     AntigravityCli,
+    ClaudeCli,
 }
 
 /// <summary>
@@ -30,6 +31,7 @@ public sealed record LlmProviderSettings(
             "codex" or "codexcli" => LlmProviderKind.CodexCli,
             "opencode" or "opencodecli" => LlmProviderKind.OpenCodeCli,
             "antigravity" or "agy" or "antigravitycli" => LlmProviderKind.AntigravityCli,
+            "claude" or "claudecli" => LlmProviderKind.ClaudeCli,
             _ => LlmProviderKind.OpenAiCompatible,
         };
 
@@ -41,6 +43,7 @@ public sealed record LlmProviderSettings(
         LlmProviderKind.CodexCli => "codex",
         LlmProviderKind.OpenCodeCli => "opencode",
         LlmProviderKind.AntigravityCli => "antigravity",
+        LlmProviderKind.ClaudeCli => "claude",
         _ => "openai",
     };
 
@@ -52,6 +55,7 @@ public sealed record LlmProviderSettings(
         LlmProviderKind.CodexCli => "Codex CLI (ChatGPT Login)",
         LlmProviderKind.OpenCodeCli => "OpenCode CLI",
         LlmProviderKind.AntigravityCli => "Antigravity CLI (agy)",
+        LlmProviderKind.ClaudeCli => "Claude Code CLI (Claude Login)",
         _ => "OpenAI-compatible (Manual)",
     };
 
@@ -69,6 +73,7 @@ public sealed record LlmProviderSettings(
         LlmProviderKind.CodexCli => "(Codex default, e.g. gpt-5.3-codex)",
         LlmProviderKind.OpenCodeCli => "(OpenCode default, e.g. provider/model)",
         LlmProviderKind.AntigravityCli => "(Antigravity default)",
+        LlmProviderKind.ClaudeCli => "(Claude default, e.g. sonnet)",
         _ => "qwen",
     };
 }

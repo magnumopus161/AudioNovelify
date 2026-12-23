@@ -393,7 +393,8 @@ internal static class StudioUI
             .AutomationName(label
                 + (string.IsNullOrWhiteSpace(badge) ? "" : $", {badge}")
                 + (isActive ? ", current page" : ""))
-            .AutomationId($"nav-{tag}");
+            .AutomationId($"nav-{tag}")
+            .WithKey($"nav-{tag}");
 
         return isActive
             ? ApplyButtonStyle(

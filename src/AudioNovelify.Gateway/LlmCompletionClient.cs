@@ -166,6 +166,67 @@ public static class LlmJsonHelper
     }
 
     /// <summary>
+    /// Returns the <c>result</c> text of <c>claude -p --output-format json</c>; throws when the CLI reports an error.
+    /// </summary>
+    public static string ParseClaudeJsonOutput(string stdout)
+    {
+        var trimmed = (stdout ?? string.Empty).Trim();
+        if (!trimmed.StartsWith('{'))
+            return trimmed;
+
+        using var doc = JsonDocument.Parse(trimmed);
+        var root = doc.RootElement;
+        var text = TryGetString(root, "result")?.Trim() ?? string.Empty;
+        if (root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True)
+            throw new InvalidOperationException($"Claude Code CLI error: {(text.Length > 0 ? text : TryGetString(root, "subtype"))}");
+
+        return text;
+    }
+
+    /// <summary>
+    /// Reads the model ids from the <c>initialize</c> control response of the Claude CLI. The "default"
+    /// entry is left out because a blank model already means the CLI default.
+    /// </summary>
+    public static IReadOnlyList<string> ParseClaudeModels(string stdout)
+    {
+        foreach (var line in (stdout ?? string.Empty).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!line.StartsWith('{'))
+                continue;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (TryGetString(doc.RootElement, "type") != "control_response"
+                    || !doc.RootElement.TryGetProperty("response", out var envelope)
+                    || !envelope.TryGetProperty("response", out var body)
+                    || !body.TryGetProperty("models", out var models)
+                    || models.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                var results = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var model in models.EnumerateArray())
+                {
+                    var id = TryGetString(model, "value");
+                    if (id != "default")
+                        AddUniqueModel(id, results, seen);
+                }
+
+                return results;
+            }
+            catch (JsonException ex)
+            {
+                Trace.TraceInformation($"Ignoring non-JSON Claude output line: {ex.Message}");
+            }
+        }
+
+        return [];
+    }
+
+    /// <summary>
     /// Parses model identifiers from OpenAI-compatible <c>/models</c> payloads (<c>data</c>, <c>models</c>, or root arrays).
     /// </summary>
     public static IReadOnlyList<string> ParseOpenAiModelsJson(string json)

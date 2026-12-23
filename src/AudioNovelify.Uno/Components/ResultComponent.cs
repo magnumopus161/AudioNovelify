@@ -319,7 +319,11 @@ public sealed class ResultComponent : Component
 
         Task M4bToAsync(List<(ScriptRow Row, string Wav)> pairs, CancellationToken ct)
         {
-            var chapters = pairs.Select(p => ($"Chunk {p.Row.Id}", TimeSpan.Zero)).ToList();
+            var chapters = AudioNovelify.Uno.Services.SrtExportPlanner.PlanChapters(
+                ToChunks(pairs),
+                AudioNovelify.Uno.Services.OutputPlan.ComputeDurationsMs(ToClips(pairs)),
+                pairs.Select(p => p.Row.ChapterIndex).ToList(),
+                project.Name);
             return AtomicOutput.ProduceAsync(m4bPath,
                 tmp => AudiobookExporter.ToM4bAsync(mergedWavPath, chapters, tmp, cancellationToken: ct), ct);
         }
@@ -368,7 +372,8 @@ public sealed class ResultComponent : Component
                 new DistributionFfmpegRunner(services.Ffmpeg),
                 feedUrl: url,
                 channelDescription: $"{project.Name} — an AudioNovelify production",
-                sceneImagePath: sceneImage);
+                sceneImagePath: sceneImage,
+                ffmpegPath: services.FfmpegLocator.FindFfmpeg());
 
             // Built in a staging folder so a cancel or failure keeps the last good pack.
             var staging = packDir + ".partial";
