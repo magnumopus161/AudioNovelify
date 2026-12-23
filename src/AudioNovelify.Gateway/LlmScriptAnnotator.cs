@@ -59,7 +59,7 @@ public sealed class LlmScriptAnnotator(
                 string.IsNullOrWhiteSpace(speaker) ? "NARRATOR" : speaker!,
                 text!,
                 emotion,
-                el.TryGetProperty("intensity", out var n) && n.TryGetDouble(out var nd) ? nd : 0.5,
+                el.TryGetProperty("intensity", out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetDouble(out var nd) ? nd : 0.5,
                 el.TryGetProperty("instruct", out var s) ? s.GetString() ?? "" : "",
                 "pending"));
         }
