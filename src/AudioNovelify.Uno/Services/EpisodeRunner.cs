@@ -382,7 +382,9 @@ public sealed class EpisodeRunner
             if (result.Chunks.Count == 0)
                 throw new InvalidOperationException("Annotation produced no chunks.");
 
-            await _projects.ReplaceScriptAsync(context.ProjectId, result.Chunks, project.SourceText, _ct);
+            // No source text here: writing back the copy read before annotation could
+            // overwrite edits saved while it ran.
+            await _projects.ReplaceScriptAsync(context.ProjectId, result.Chunks, sourceText: null, _ct);
 
             var projectRoot = StoragePaths.ProjectRootDir(_projectsDir, context.ProjectId);
             await new SceneCueStore().SaveAsync(projectRoot, result.Cues, _ct);

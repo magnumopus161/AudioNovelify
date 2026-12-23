@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AudioNovelify.Core\AudioNovelify.Core.csproj" />
+    <ProjectReference Include="..\AudioNovelify.BookImport\AudioNovelify.BookImport.csproj" />
     <ProjectReference Include="..\AudioNovelify.Distribution\AudioNovelify.Distribution.csproj" />
     <ProjectReference Include="..\AudioNovelify.AnnotationStudio\AudioNovelify.AnnotationStudio.csproj" />
     <ProjectReference Include="..\AudioNovelify.Infrastructure\AudioNovelify.Infrastructure.csproj" />

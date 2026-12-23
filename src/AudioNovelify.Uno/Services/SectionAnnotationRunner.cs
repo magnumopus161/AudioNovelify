@@ -197,6 +197,7 @@ public sealed class SectionAnnotationRunner(ILlmCompletionClient client)
 
         for (var i = 0; i < sections.Count; i++)
         {
+            ct.ThrowIfCancellationRequested();
             var section = sections[i];
             onProgress?.Invoke(new AnnotationProgress(i + 1, sections.Count));
 

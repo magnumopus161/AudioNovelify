@@ -268,6 +268,10 @@ public sealed class ProjectsComponent : Component
                         if (tb is not null)
                         {
                             tb.AcceptsReturn = true;
+                            // Text was assigned while AcceptsReturn was false, which cuts it to
+                            // the first line. Assign the whole description again.
+                            tb.Text = formDesc;
+                            formDescRef.Current = formDesc;
                             tb.TextWrapping = TextWrapping.Wrap;
                             tb.MinHeight = 84;
                         }
