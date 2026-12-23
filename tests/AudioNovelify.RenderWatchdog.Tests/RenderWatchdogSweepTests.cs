@@ -52,7 +52,7 @@ public sealed class RenderWatchdogSweepTests
     }
 
     [Fact]
-    public async Task Sweep_flags_overdue_generating_rows_as_error_with_timeout_flag()
+    public async Task Sweep_flags_overdue_generating_rows_as_error_and_keeps_instruct()
     {
         var (dir, factory) = CreateTempDbFactory();
         try
@@ -74,7 +74,28 @@ public sealed class RenderWatchdogSweepTests
             var (status, started, instruct) = await ReadAsync(factory, overdueId);
             Assert.Equal("error", status);
             Assert.Null(started);
-            Assert.StartsWith("[timeout]", instruct);
+            Assert.Equal("", instruct);
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ReleaseOrphaned_returns_every_generating_row_to_pending()
+    {
+        var (dir, factory) = CreateTempDbFactory();
+        try
+        {
+            await NovelDbInitializer.EnsureSchemaAsync(factory);
+            var stuck = await InsertChunkAsync(factory, "hi", "generating", DateTime.UtcNow);
+            var done = await InsertChunkAsync(factory, "hi", "done", null);
+
+            Assert.Equal(1, await new RenderWatchdog(factory).ReleaseOrphanedAsync());
+
+            Assert.Equal("pending", (await ReadAsync(factory, stuck)).Status);
+            Assert.Equal("done", (await ReadAsync(factory, done)).Status);
         }
         finally
         {

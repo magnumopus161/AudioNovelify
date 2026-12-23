@@ -43,6 +43,62 @@ public sealed class UndoJournalStoreTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Redone_edit_can_be_undone_again()
+    {
+        var rowId = await SeedRowAsync(1);
+        var service = new UndoRedoService(_factory);
+        await new EditorEditGuard(service).SetTextAsync(1, rowId, "edited");
+
+        Assert.True(await service.UndoAsync(1));
+        Assert.True(await service.RedoAsync(1));
+        Assert.Equal("edited", (await ReadRowAsync(rowId)).Text);
+
+        Assert.True(await service.UndoAsync(1));
+        Assert.Equal("original", (await ReadRowAsync(rowId)).Text);
+    }
+
+    [Fact]
+    public async Task Redo_is_scoped_to_the_project_that_undid()
+    {
+        var rowId = await SeedRowAsync(1);
+        var service = new UndoRedoService(_factory);
+        await new EditorEditGuard(service).SetTextAsync(1, rowId, "edited");
+        await service.UndoAsync(1);
+
+        Assert.False(service.CanRedoFor(2));
+        Assert.False(await service.RedoAsync(2));
+        Assert.True(service.CanRedoFor(1));
+    }
+
+    [Theory]
+    [InlineData(true, "pending")]
+    [InlineData(false, "done")]
+    public async Task Edit_and_undo_invalidate_audio_only_when_speech_changes(bool changeText, string expected)
+    {
+        var rowId = await SeedRowAsync(1);
+        var guard = new EditorEditGuard(new UndoRedoService(_factory));
+        var service = new UndoRedoService(_factory);
+
+        async Task<string> MarkDoneThenAsync(Func<Task> act)
+        {
+            await using (var db = _factory.CreateDbContext())
+            {
+                (await db.ScriptRows.SingleAsync(r => r.Id == rowId)).Status = "done";
+                await db.SaveChangesAsync();
+            }
+
+            await act();
+            await using var read = _factory.CreateDbContext();
+            return (await read.ScriptRows.AsNoTracking().SingleAsync(r => r.Id == rowId)).Status;
+        }
+
+        Assert.Equal(expected, await MarkDoneThenAsync(() => changeText
+            ? guard.SetTextAsync(1, rowId, "edited")
+            : guard.SetPauseAfterMsAsync(1, rowId, 500)));
+        Assert.Equal(expected, await MarkDoneThenAsync(() => service.UndoAsync(1)));
+    }
+
     private async Task<int> SeedRowAsync(int projectId, string text = "original", string emotion = "neutral",
         string speaker = "narrator", int? pauseAfterMs = null)
     {

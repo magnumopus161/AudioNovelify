@@ -363,6 +363,32 @@ public sealed class EpisodeRunnerTests : IDisposable
         Assert.Equal(1, ledger.CheckCount);
     }
 
+    [Fact]
+    public async Task RunAsync_QueuedTtsJob_RendersIntoProjectWavDir_AndSurfacesCancel()
+    {
+        var (factory, projectId) = CreateDbWithProject(("A", "hello", "pending"));
+        var queue = new RenderQueue();
+        var runner = new EpisodeRunner(
+            factory, new ProjectStore(factory), new ConfigurationStore(_configPath), _projectsDir, "Episode Book",
+            exportsDir: StoragePaths.ProjectExportsDir(_projectsDir, projectId),
+            wavDir: StoragePaths.ProjectWavDir(_projectsDir, projectId),
+            dataDir: _dataDir,
+            llm: new FakeLlm(),
+            queue: queue);
+
+        var run = runner.RunAsync(projectId, new EpisodeRunOptions(Plan(tts: true)));
+
+        await foreach (var job in queue.ReadAllAsync())
+        {
+            Assert.Equal(StoragePaths.ProjectWavDir(_projectsDir, projectId), job.WavDir);
+            job.Completion!.SetCanceled();
+            break;
+        }
+
+        // A job cancelled from the Editor must not look like a finished TTS stage.
+        Assert.Equal(EpisodeRunOutcome.Failed, await run);
+    }
+
     // ---------- EpisodeCostPreflight ----------
 
     [Fact]

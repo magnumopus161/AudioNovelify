@@ -13,4 +13,6 @@ public sealed record RenderJob(
     /// the job into the shared RenderQueue (test/direct-execution seam: the queue's consumer
     /// becomes the stage's worker pool).
     /// </summary>
-    TaskCompletionSource<bool>? Completion = null);
+    TaskCompletionSource<bool>? Completion = null,
+    /// <summary>The enqueuer's own cancel signal, on top of <see cref="RenderQueue.Cancel"/>.</summary>
+    CancellationToken Cancellation = default);

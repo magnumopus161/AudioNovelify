@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AudioNovelify.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
@@ -32,8 +33,8 @@ public sealed class UndoRedoService
     /// <summary>Database factory, shared with the editor guard's snapshot reads.</summary>
     internal IDbContextFactory<NovelDbContext> DbFactory => _dbFactory;
 
-    // Redo stack: (rowId, pre-undo row snapshot). Newest undone edit first.
-    private readonly Stack<(int RowId, RowEditSnapshot Snapshot)> _redoStack = new();
+    // Redo stacks, one per project: (rowId, pre-undo row snapshot). Newest undone edit first.
+    private readonly ConcurrentDictionary<int, Stack<(int RowId, RowEditSnapshot Snapshot)>> _redoStacks = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public UndoRedoService(IDbContextFactory<NovelDbContext> dbFactory)
@@ -63,8 +64,14 @@ public sealed class UndoRedoService
     public Task<bool> CanUndoAsync(int? projectId, CancellationToken ct = default) =>
         _journal.CanUndoAsync(projectId, ct);
 
-    /// <summary>Whether a redo is available in this session.</summary>
-    public bool CanRedo => _redoStack.Count > 0;
+    /// <summary>Whether any project has a redo available in this session.</summary>
+    public bool CanRedo => _redoStacks.Values.Any(s => s.Count > 0);
+
+    /// <summary>Whether a redo is available in this session for one project.</summary>
+    public bool CanRedoFor(int? projectId) => RedoStack(projectId).Count > 0;
+
+    private Stack<(int RowId, RowEditSnapshot Snapshot)> RedoStack(int? projectId) =>
+        _redoStacks.GetOrAdd(projectId ?? 0, _ => new());
 
     /// <summary>
     /// Journals the row's current values, then runs <paramref name="apply"/> (the
@@ -93,7 +100,7 @@ public sealed class UndoRedoService
                 return false;
 
             await apply(ct);
-            _redoStack.Clear(); // A fresh edit forks history: redo no longer applies.
+            RedoStack(projectId).Clear(); // A fresh edit forks history: redo no longer applies.
             return true;
         }
         finally
@@ -122,7 +129,7 @@ public sealed class UndoRedoService
 
             var restored = await _journal.UndoLastEditAsync(projectId, ct);
             if (restored && beforeUndo is not null)
-                _redoStack.Push((pending.Snapshot.RowId, beforeUndo));
+                RedoStack(projectId).Push((pending.Snapshot.RowId, beforeUndo));
 
             return restored;
         }
@@ -142,13 +149,16 @@ public sealed class UndoRedoService
         await _gate.WaitAsync(ct);
         try
         {
-            if (_redoStack.Count == 0)
+            var stack = RedoStack(projectId);
+            if (stack.Count == 0)
                 return false;
 
-            var (rowId, snapshot) = _redoStack.Peek();
+            var (rowId, snapshot) = stack.Peek();
+            // Journal first so the redone edit can be undone again.
+            await _journal.JournalBeforeEditAsync(rowId, projectId, ct);
             var applied = await WriteSnapshotAsync(rowId, snapshot, ct);
             if (applied)
-                _redoStack.Pop();
+                stack.Pop();
             return applied;
         }
         finally
@@ -164,10 +174,7 @@ public sealed class UndoRedoService
             var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == rowId, ct);
             if (row is null)
                 return false;
-            row.Text = snapshot.Text;
-            row.Emotion = snapshot.Emotion;
-            row.Speaker = snapshot.Speaker;
-            row.PauseAfterMs = snapshot.PauseAfterMs;
+            snapshot.ApplyTo(row);
             await db.SaveChangesAsync(ct);
             return true;
         }, ct);

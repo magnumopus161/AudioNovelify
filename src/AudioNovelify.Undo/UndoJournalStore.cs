@@ -18,7 +18,26 @@ public sealed record RowEditSnapshot(
     string Text,
     string Emotion,
     string Speaker,
-    int? PauseAfterMs);
+    int? PauseAfterMs)
+{
+    /// <summary>
+    /// Writes the four fields onto a row. When what is spoken changes, rendered
+    /// (or failed) audio no longer matches, so the row goes back to 'pending'.
+    /// </summary>
+    internal void ApplyTo(ScriptRow row)
+    {
+        if (row.Text != Text || row.Emotion != Emotion || row.Speaker != Speaker)
+        {
+            row.Status = "pending";
+            row.StartedAtUtc = null;
+        }
+
+        row.Text = Text;
+        row.Emotion = Emotion;
+        row.Speaker = Speaker;
+        row.PauseAfterMs = PauseAfterMs;
+    }
+}
 
 /// <summary>
 /// Persists script-row edit history into the M0 <c>undo_journal</c> table
@@ -210,10 +229,8 @@ public sealed class UndoJournalStore(IDbContextFactory<NovelDbContext> dbFactory
             var row = await db.ScriptRows.FirstOrDefaultAsync(r => r.Id == snapshot.RowId, ct);
             if (row is not null)
             {
-                row.Text = snapshot.Text;
-                row.Emotion = snapshot.Emotion;
-                row.Speaker = snapshot.Speaker;
-                row.PauseAfterMs = snapshot.PauseAfterMs;
+                new RowEditSnapshot(snapshot.Text, snapshot.Emotion, snapshot.Speaker, snapshot.PauseAfterMs)
+                    .ApplyTo(row);
             }
 
             var target = await db.UndoJournal.FirstOrDefaultAsync(j => j.Id == pending.EntryId, ct);

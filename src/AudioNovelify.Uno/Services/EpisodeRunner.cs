@@ -469,11 +469,12 @@ public sealed class EpisodeRunner
             {
                 var completion = _options.TtsCompletion
                     ?? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _queue.Enqueue(new RenderJob(chunkIds, ttsOptions, ProjectId: context.ProjectId, Completion: completion));
+                _queue.Enqueue(new RenderJob(chunkIds, ttsOptions, ProjectId: context.ProjectId, WavDir: _wavDir, Completion: completion, Cancellation: ct));
 
                 var finished = await Task.WhenAny(completion.Task, Task.Delay(Timeout.Infinite, ct));
                 if (finished != completion.Task)
                     throw new OperationCanceledException(ct);
+                await completion.Task; // Surfaces a cancelled or failed render job.
                 return PipelineStageOutcome.Success;
             }
 
