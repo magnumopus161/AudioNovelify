@@ -144,7 +144,7 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
         return await db.ScriptRows
             .AsNoTracking()
             .Where(r => r.ProjectId == projectId)
-            .OrderBy(r => r.Id)
+            .OrderBy(r => r.ChapterIndex).ThenBy(r => r.Id)
             .ToListAsync(ct);
     }
 
@@ -158,7 +158,8 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
         int projectId,
         IReadOnlyList<ScriptChunk> chunks,
         string? sourceText = null,
-        CancellationToken ct = default) =>
+        CancellationToken ct = default,
+        IReadOnlyList<int?>? chapterIndexes = null) =>
         SqliteStorageHelper.ExecuteWriteAsync<IReadOnlyList<ScriptRow>>(dbFactory, async db =>
         {
             var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
@@ -186,12 +187,37 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 // the caller regenerated the same list (LLM output unchanged, re-annotated).
                 var byContent = oldRows.FirstOrDefault(r =>
                     !claimed.Contains(r.Id)
+                    && (chapterIndexes is null || r.ChapterIndex is null || r.ChapterIndex == chapterIndexes[i])
                     && string.Equals(r.Speaker, c.Speaker, StringComparison.OrdinalIgnoreCase)
                     && r.Text == c.Text);
                 if (byContent is not null)
                 {
                     claimed.Add(byContent.Id);
                     matchedRow[i] = byContent;
+                }
+            }
+
+            // Chaptered scripts are read in (ChapterIndex, Id) order, and new rows always get the
+            // highest Ids. So a chapter may keep existing rows only up to its first new or
+            // out-of-order chunk; the rest are inserted fresh (pending) to stay in book order.
+            if (chapterIndexes is not null)
+            {
+                var lastKeptId = new Dictionary<int, int>();
+                var reordered = new HashSet<int>();
+                for (var i = 0; i < chunks.Count; i++)
+                {
+                    var chapter = chapterIndexes[i] ?? -1;
+                    if (matchedRow[i] is { } row && !reordered.Contains(chapter)
+                        && row.Id > lastKeptId.GetValueOrDefault(chapter))
+                    {
+                        lastKeptId[chapter] = row.Id;
+                        continue;
+                    }
+
+                    reordered.Add(chapter);
+                    if (matchedRow[i] is { } dropped)
+                        claimed.Remove(dropped.Id);
+                    matchedRow[i] = null;
                 }
             }
 
@@ -208,6 +234,7 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                 row.Intensity = c.Intensity;
                 row.Instruct = c.Instruct;
                 row.PauseAfterMs = c.PauseAfterMs;
+                row.ChapterIndex = chapterIndexes?[i];
                 // Status deliberately untouched: re-saving a script must not reset
                 // rendered/failed rows back to pending.
             }
@@ -234,6 +261,7 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
                     Instruct = c.Instruct,
                     Status = "pending",
                     PauseAfterMs = c.PauseAfterMs,
+                    ChapterIndex = chapterIndexes?[i],
                 };
                 db.ScriptRows.Add(added);
             }
@@ -267,7 +295,7 @@ public sealed class ProjectStore(IDbContextFactory<NovelDbContext> dbFactory)
             return await db.ScriptRows
                 .AsNoTracking()
                 .Where(r => r.ProjectId == projectId)
-                .OrderBy(r => r.Id)
+                .OrderBy(r => r.ChapterIndex).ThenBy(r => r.Id)
                 .ToListAsync(ct);
         }, ct);
 
