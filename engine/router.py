@@ -2,7 +2,7 @@
 
 Replaces the sine-wave shim. Exposes the same HTTP contract the C# Gateway
 expects (SidecarProcess health checks, TtsGateway /tts/speak +
-/tts/voice-design, LoraGateway /lora/*) at 127.0.0.1:4200 by default.
+/tts/voice-design) at 127.0.0.1:4200 by default.
 
 Backend selection:
   * per-request `backend` field (additive; absent -> default),
@@ -97,19 +97,8 @@ if DEPS_AVAILABLE:
         backend: Optional[str] = None
         language: str = ""
 
-    class LoraTrainRequest(BaseModel):
-        adapter: str
-        dataset: str
-        epochs: int = 25
-        lr: str = "5e-6"
-        lora_r: int = 32
-        lora_alpha: int = 64
-
     app = FastAPI(title="AudioNovelify sidecar engine")
 
-    # In-memory LoRA job stub (endpoints kept dormant per ROADMAP kill list:
-    # 3s zero-shot cloning made per-character LoRA stop paying rent).
-    _lora_jobs: dict = {}
 
     def _pick_backend(name: Optional[str]):
         chosen = (name or DEFAULT_BACKEND or "edge").strip().lower()
@@ -228,30 +217,6 @@ if DEPS_AVAILABLE:
     def voices() -> dict:
         """Additive helper for a future Setup UI: voice mapping table."""
         return {"default_language": DEFAULT_LANGUAGE, "table": VOICE_TABLE}
-
-    # ------------------------------------------------------------------
-    # LoRA (contract kept for LoraGateway; dormant per ROADMAP kill list)
-    # ------------------------------------------------------------------
-    @app.post("/lora/train")
-    def lora_train(req: LoraTrainRequest) -> dict:
-        job_id = f"job-{int(time.time())}"
-        _lora_jobs[job_id] = {
-            "status": "done", "progress": 1.0,
-            "adapterId": f"{req.adapter}_{int(time.time())}",
-        }
-        return {"jobId": job_id}
-
-    @app.get("/lora/status/{job_id}")
-    def lora_status(job_id: str) -> dict:
-        return _lora_jobs.get(job_id,
-                              {"status": "error", "progress": 0.0, "adapterId": None})
-
-    @app.get("/lora/models")
-    def lora_models() -> list:
-        return [
-            {"adapterId": v["adapterId"], "name": v["adapterId"].rsplit("_", 1)[0]}
-            for v in _lora_jobs.values() if v["adapterId"]
-        ]
 
 
 def main(host: str = "127.0.0.1", port: int = 4200) -> None:

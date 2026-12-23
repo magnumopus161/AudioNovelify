@@ -447,10 +447,6 @@ def test_v1_contract_preserved_on_hardened_app():
     assert client.post("/tts/speak", json={
         "text": "hi", "backend": "carrier-pigeon"}).status_code == 400
     assert client.get("/tts/voices").status_code == 200
-    # lora stub unchanged
-    job = client.post("/lora/train", json={
-        "adapter": "a", "dataset": "d"}).json()["jobId"]
-    assert client.get(f"/lora/status/{job}").json()["status"] == "done"
 
 
 def test_success_headers_and_mp3_note_preserved():

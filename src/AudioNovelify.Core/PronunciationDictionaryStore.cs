@@ -4,7 +4,7 @@ namespace AudioNovelify.Core;
 /// File-backed pronunciation dictionary persistence: a per-series dictionary and a
 /// per-project dictionary stored as JSON files, plus the resolved effective
 /// dictionary (series base + project overrides, overrides win). Follows the
-/// DatasetProjectStore file pattern (lock-guarded read-modify-write, path
+/// JSON file store pattern (lock-guarded read-modify-write, path
 /// validation against the root) so no new storage layer is introduced.
 ///
 /// Note on the M3-A VoiceJson slot: SeriesCharacterRow.VoiceJson already carries a
@@ -110,7 +110,7 @@ public sealed class PronunciationDictionaryStore
         return PronunciationTextPreprocessor.Apply(text, effective, markup);
     }
 
-    // ---- Paths (validated against the store root, DatasetProjectStore pattern) ----
+    // ---- Paths (validated against the store root, same guard as other file stores) ----
 
     public string SeriesPath(int seriesId)
     {

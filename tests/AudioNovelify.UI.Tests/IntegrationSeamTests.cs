@@ -319,7 +319,6 @@ public sealed class IntegrationSeamTests : IDisposable
             ImageOutputDir = @"C:\images\out",
             BgmLibraryDir = @"C:\bgm",
             FfmpegPath = @"C:\ffmpeg\bin\ffmpeg.exe",
-            SidecarUrl = "http://127.0.0.1:5300",
         };
         store.SaveAsync().GetAwaiter().GetResult();
 
@@ -330,6 +329,5 @@ public sealed class IntegrationSeamTests : IDisposable
         Assert.Equal(@"C:\images\out", reloaded.ImageOutputDir);
         Assert.Equal(@"C:\bgm", reloaded.BgmLibraryDir);
         Assert.Equal(@"C:\ffmpeg\bin\ffmpeg.exe", reloaded.FfmpegPath);
-        Assert.Equal("http://127.0.0.1:5300", reloaded.SidecarUrl);
     }
 }

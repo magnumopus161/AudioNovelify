@@ -309,15 +309,6 @@ class VoiceDesignRequest(BaseModel):
     language: str = ""
 
 
-class LoraTrainRequest(BaseModel):
-    adapter: str
-    dataset: str
-    epochs: int = 25
-    lr: str = "5e-6"
-    lora_r: int = 32
-    lora_alpha: int = 64
-
-
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
@@ -469,7 +460,6 @@ def create_app(backends: Optional[dict] = None,
                      started, 200)
         return Response(content=audio, media_type=ctype, headers=headers)
 
-    _lora_jobs: dict = {}
 
     # --- health -------------------------------------------------------------
     @app.get("/health")
@@ -599,28 +589,6 @@ def create_app(backends: Optional[dict] = None,
     def voices() -> dict:
         """Additive helper for a future Setup UI: voice mapping table."""
         return {"default_language": DEFAULT_LANGUAGE, "table": VOICE_TABLE}
-
-    # --- LoRA (dormant contract kept for LoraGateway) -----------------------
-    @app.post("/lora/train")
-    def lora_train(req: LoraTrainRequest) -> dict:
-        job_id = f"job-{int(time.time())}"
-        _lora_jobs[job_id] = {
-            "status": "done", "progress": 1.0,
-            "adapterId": f"{req.adapter}_{int(time.time())}",
-        }
-        return {"jobId": job_id}
-
-    @app.get("/lora/status/{job_id}")
-    def lora_status(job_id: str) -> dict:
-        return _lora_jobs.get(job_id,
-                              {"status": "error", "progress": 0.0, "adapterId": None})
-
-    @app.get("/lora/models")
-    def lora_models() -> list:
-        return [
-            {"adapterId": v["adapterId"], "name": v["adapterId"].rsplit("_", 1)[0]}
-            for v in _lora_jobs.values() if v["adapterId"]
-        ]
 
     # expose internals for tests/diagnostics
     app.state.sidecar_queue = sidecar_queue

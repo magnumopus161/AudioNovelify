@@ -74,7 +74,6 @@ public sealed class SetupComponent : Component
         var (llmCliPath, setLlmCliPath) = UseState(services.Config.LlmCliPath);
         var (annotatePromptPath, setAnnotatePromptPath) = UseState(services.Config.AnnotatePromptPath);
         var (reviewPromptPath, setReviewPromptPath) = UseState(services.Config.ReviewPromptPath);
-        var (sidecarUrl, setSidecarUrl) = UseState(services.Config.SidecarUrl);
         var (bgmLibraryDir, setBgmLibraryDir) = UseState(services.Config.BgmLibraryDir);
         var (sceneImagesDir, setSceneImagesDir) = UseState(services.Config.SceneImagesDir);
         var (ffmpegPath, setFfmpegPath) = UseState(services.Config.FfmpegPath);
@@ -497,9 +496,6 @@ public sealed class SetupComponent : Component
                 services.Config.LlmCliPath = llmCliPath;
                 services.Config.AnnotatePromptPath = annotatePromptPath;
                 services.Config.ReviewPromptPath = reviewPromptPath;
-                services.Config.SidecarUrl = string.IsNullOrWhiteSpace(sidecarUrl)
-                    ? "http://127.0.0.1:4200"
-                    : sidecarUrl.Trim();
                 services.Config.BgmLibraryDir = bgmLibraryDir.Trim();
                 services.Config.SceneImagesDir = sceneImagesDir.Trim();
                 services.Config.FfmpegPath = ffmpegPath.Trim();
@@ -709,8 +705,7 @@ public sealed class SetupComponent : Component
             llmConfigFields,
             StudioUI.Divider(),
             StudioUI.PathInputRow(annotatePromptPath, setAnnotatePromptPath, "(default)", "Annotate prompt file", setAnnotatePromptPath),
-            StudioUI.PathInputRow(reviewPromptPath, setReviewPromptPath, "(default)", "Review prompt file", setReviewPromptPath),
-            TextBox(sidecarUrl, setSidecarUrl, placeholderText: "http://127.0.0.1:4200", header: "LoRA Sidecar URL (optional)").StudioInput()
+            StudioUI.PathInputRow(reviewPromptPath, setReviewPromptPath, "(default)", "Review prompt file", setReviewPromptPath)
         ));
 
         var mediaPanel = StudioUI.Panel(VStack(12,

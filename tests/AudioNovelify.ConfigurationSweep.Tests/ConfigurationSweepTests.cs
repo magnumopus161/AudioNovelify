@@ -264,7 +264,7 @@ public class ConfigurationSweepTests : IDisposable
     public void SharedHttpClient_Contract_UsesExplicitTimeout()
     {
         // Contract mirror of AppServices.CreateSharedHttpClient(): the app's
-        // shared HttpClient (TtsGateway + LlmGateway + LoraGateway all share it)
+        // shared HttpClient (TtsGateway + LlmGateway share it)
         // must carry an EXPLICIT timeout, never the ~100s HttpClient default.
         // AudioNovelify.Uno targets net10.0-desktop and cannot be referenced
         // here, so this asserts the construction contract and the value that

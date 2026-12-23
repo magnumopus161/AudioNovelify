@@ -39,7 +39,6 @@ public sealed class ConfigurationStore
     public string AnnotatePromptPath { get; set; } = "";
     public string ReviewPromptPath { get; set; } = "";
     public string SidecarScriptPath { get; set; } = "";
-    public string SidecarUrl { get; set; } = "http://127.0.0.1:4200";
     public int? ActiveProjectId { get; set; }
 
     /// <summary>Configurable BGM/mood library directory (SoundStage MoodLibrary). Empty = default under DataDir.</summary>
@@ -144,8 +143,6 @@ public sealed class ConfigurationStore
             AnnotatePromptPath = snapshot.AnnotatePromptPath ?? "";
             ReviewPromptPath = snapshot.ReviewPromptPath ?? "";
             SidecarScriptPath = snapshot.SidecarScriptPath ?? "";
-            if (!string.IsNullOrWhiteSpace(snapshot.SidecarUrl))
-                SidecarUrl = snapshot.SidecarUrl!;
             ActiveProjectId = snapshot.ActiveProjectId;
             BgmLibraryDir = snapshot.BgmLibraryDir ?? "";
             SceneImagesDir = snapshot.SceneImagesDir ?? "";
@@ -218,7 +215,6 @@ public sealed class ConfigurationStore
             AnnotatePromptPath = AnnotatePromptPath,
             ReviewPromptPath = ReviewPromptPath,
             SidecarScriptPath = SidecarScriptPath,
-            SidecarUrl = SidecarUrl,
             ActiveProjectId = ActiveProjectId,
             BgmLibraryDir = BgmLibraryDir,
             SceneImagesDir = SceneImagesDir,
@@ -297,7 +293,6 @@ public sealed class ConfigurationStore
         public string? AnnotatePromptPath { get; set; }
         public string? ReviewPromptPath { get; set; }
         public string? SidecarScriptPath { get; set; }
-        public string? SidecarUrl { get; set; }
         public int? ActiveProjectId { get; set; }
         public string? BgmLibraryDir { get; set; }
         public string? SceneImagesDir { get; set; }

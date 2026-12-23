@@ -165,8 +165,6 @@ public sealed class UiTests : IDisposable
             ("Result", ResultPage),
             ("Episode", "One button: annotate, render, mix, illustrate, and export the episode — resumable from any failure."),
             ("Player", "Play the merged/mixed narration with transport controls, scene seek, speed and a sleep timer."),
-            ("Dataset", "Curate multi-emotion speech datasets and preview audio samples."),
-            ("Training", "Fine-tune custom LoRA voice adapters from curated datasets."),
             ("Setup", "Configure Cloud TTS provider, one-click CLI or HTTP LLM backend, and prompt templates."),
             ("Projects", "Create, switch, and organize independent audiobook projects."),
         ];

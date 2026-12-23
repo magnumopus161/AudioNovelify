@@ -26,7 +26,6 @@ public sealed class AppServices : IAsyncDisposable
         UiProgress progress,
         TtsGateway tts,
         LlmGateway llm,
-        LoraGateway lora,
         BatchRenderer renderer,
         AppHost host,
         string dataDir,
@@ -35,7 +34,6 @@ public sealed class AppServices : IAsyncDisposable
         string projectsDir,
         string wavDir,
         string designedVoicesDir,
-        string datasetsDir,
         string bgmLibraryDir,
         string sceneImagesDir,
         AudioMixer mixer,
@@ -52,7 +50,6 @@ public sealed class AppServices : IAsyncDisposable
         Progress = progress;
         Tts = tts;
         Llm = llm;
-        Lora = lora;
         Renderer = renderer;
         Host = host;
         DataDir = dataDir;
@@ -61,7 +58,6 @@ public sealed class AppServices : IAsyncDisposable
         ProjectsDir = projectsDir;
         WavDir = wavDir;
         DesignedVoicesDir = designedVoicesDir;
-        DatasetsDir = datasetsDir;
         BgmLibraryDir = bgmLibraryDir;
         SceneImagesDir = sceneImagesDir;
         Mixer = mixer;
@@ -87,7 +83,6 @@ public sealed class AppServices : IAsyncDisposable
     // times out each attempt, and the shared 30 s limit would cut it short.
     private HttpClient? TtsHttp { get; init; }
     public LlmGateway Llm { get; }
-    public LoraGateway Lora { get; }
     public BatchRenderer Renderer { get; }
     public AppHost Host { get; }
     public string DataDir { get; }
@@ -96,7 +91,6 @@ public sealed class AppServices : IAsyncDisposable
     public string ProjectsDir { get; }
     public string WavDir { get; }
     public string DesignedVoicesDir { get; }
-    public string DatasetsDir { get; }
 
     /// <summary>Configurable BGM/mood asset library directory (SoundStage MoodLibrary).</summary>
     public string BgmLibraryDir { get; }
@@ -119,8 +113,8 @@ public sealed class AppServices : IAsyncDisposable
     /// <summary>
     /// Builds the app's shared HttpClient with an explicit request timeout.
     /// Internal + public so tests can verify the timeout via reflection without
-    /// constructing the whole app. The client is shared by TtsGateway,
-    /// LlmGateway and LoraGateway and disposed by AppServices.DisposeAsync.
+    /// constructing the whole app. The client is shared by TtsGateway
+    /// and LlmGateway, and disposed by AppServices.DisposeAsync.
     /// </summary>
     internal static HttpClient CreateSharedHttpClient()
     {
@@ -234,7 +228,6 @@ public sealed class AppServices : IAsyncDisposable
         var projectsDir = Path.Combine(storage.DataDir, "projects");
         var wavDir = Path.Combine(storage.DataDir, "wav");
         var designedVoicesDir = Path.Combine(storage.DataDir, "designed_voices");
-        var datasetsDir = Path.Combine(storage.DataDir, "datasets");
         var bgmLibraryDir = string.IsNullOrWhiteSpace(storage.Config.BgmLibraryDir)
             ? Path.Combine(storage.DataDir, "bgm-library")
             : storage.Config.BgmLibraryDir.Trim();
@@ -245,7 +238,6 @@ public sealed class AppServices : IAsyncDisposable
         Directory.CreateDirectory(projectsDir);
         Directory.CreateDirectory(wavDir);
         Directory.CreateDirectory(designedVoicesDir);
-        Directory.CreateDirectory(datasetsDir);
         try
         {
             Directory.CreateDirectory(bgmLibraryDir);
@@ -280,11 +272,6 @@ public sealed class AppServices : IAsyncDisposable
         var ttsHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         var tts = new TtsGateway(ttsHttp, getTtsSettings);
         var llm = new LlmGateway(http, getLlmSettings, storage.DataDir);
-        // Sidecar URL is configurable; fall back to the local default when unset.
-        var sidecarUrl = string.IsNullOrWhiteSpace(storage.Config.SidecarUrl)
-            ? "http://127.0.0.1:4200"
-            : storage.Config.SidecarUrl.Trim();
-        var lora = new LoraGateway(http, sidecarUrl);
         var renderer = new BatchRenderer(tts, storage.DbFactory, wavDir)
         {
             Pronunciations = new(Path.Combine(storage.DataDir, "pronunciation")),
@@ -320,9 +307,9 @@ public sealed class AppServices : IAsyncDisposable
 
         return new AppServices(
             storage.Config, storage.DbFactory, projects, jobs, http, queue, progress,
-            tts, llm, lora, renderer, host,
+            tts, llm, renderer, host,
             storage.DataDir, storage.DbPath, storage.StorageWarning,
-            projectsDir, wavDir, designedVoicesDir, datasetsDir,
+            projectsDir, wavDir, designedVoicesDir,
             bgmLibraryDir, sceneImagesDir, mixer, ffmpegRunner, getFfmpegPath, takes)
         {
             TtsHttp = ttsHttp,

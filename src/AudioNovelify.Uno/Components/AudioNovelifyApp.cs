@@ -13,8 +13,6 @@ public sealed class AudioNovelifyApp : Component
 {
     private static readonly (string Label, string Icon, string Tag)[] GlobalNavItems =
     [
-        ("Dataset", "Library", "dataset"),
-        ("Training", "Play", "training"),
         ("Setup", "Setting", "setup"),
         ("Logs", "List", "logs"),
         ("Getting started", "Help", "welcome"),
@@ -189,8 +187,6 @@ public sealed class AudioNovelifyApp : Component
             "dashboard" => ProjectScoped("dashboard", () => Component<DashboardComponent>()),
             "timeline" => ProjectScoped("timeline", () => Component<TimelineComponent>()),
             "logs" => Component<LogsComponent>(),
-            "dataset" => Component<DatasetComponent>(),
-            "training" => Component<TrainingComponent>(),
             "setup" => Component<SetupComponent>(),
             "welcome" => Component<OnboardingComponent>(),
             "translate" => ProjectScoped("translate", () => Component<TranslateComponent>()),

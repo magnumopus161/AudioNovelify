@@ -114,19 +114,6 @@ public class ConfigurationStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task SidecarUrl_RoundTrips_WithDefault()
-    {
-        var store = new ConfigurationStore(_configPath);
-        Assert.Equal("http://127.0.0.1:4200", store.SidecarUrl);
-
-        store.SidecarUrl = "http://192.168.1.50:4200";
-        await store.SaveAsync();
-
-        var reloaded = new ConfigurationStore(_configPath);
-        Assert.Equal("http://192.168.1.50:4200", reloaded.SidecarUrl);
-    }
-
-    [Fact]
     public void Load_MissingFile_KeepsDefaults()
     {
         var store = new ConfigurationStore(Path.Combine(_dir, "does_not_exist.json"));

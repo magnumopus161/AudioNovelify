@@ -168,29 +168,6 @@ def test_additive_fields_accepted(client, monkeypatch):
         r._backends["edge"] = EdgeBackend()
 
 
-def test_lora_contract_still_works(client):
-    res = client.post("/lora/train", json={
-        "adapter": "a1", "dataset": "d", "epochs": 2,
-        "lr": "5e-6", "lora_r": 32, "lora_alpha": 64})
-    assert res.status_code == 200
-    job_id = res.json()["jobId"]
-
-    res = client.get(f"/lora/status/{job_id}")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["status"] == "done"
-    assert body["progress"] == 1.0
-    assert body["adapterId"]
-
-    res = client.get("/lora/models")
-    assert res.status_code == 200
-    assert any(m["adapterId"] == body["adapterId"] for m in res.json())
-
-    res = client.get("/lora/status/does-not-exist")
-    assert res.status_code == 200
-    assert res.json()["status"] == "error"
-
-
 def test_voices_table_endpoint(client):
     res = client.get("/tts/voices")
     assert res.status_code == 200

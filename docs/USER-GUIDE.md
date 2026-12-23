@@ -56,14 +56,14 @@ Mở trang **Setup** từ thanh điều hướng toàn cục. Ba nhóm nhà cung
 
 **EN**
 1. On the Projects page click **Create First Project** (or **+ New** once projects exist).
-2. The project workspace nav shows: **Script → Characters & Voices → Voice Designer → Editor → Result → Episode**, plus Library entries **Dataset**, **Training**, **Setup**.
+2. The project workspace nav shows: **Script → Characters & Voices → Voice Designer → Editor → Result → Episode**, plus **Setup**.
 3. Go to **Script** and import/paste your novel text; it is split into chunks.
 4. Go to **Characters & Voices** to define characters and assign voices (A/B audition and take history are available here).
 5. Go to **Editor** to render chunks to speech; the badge on the Editor item shows rendered/total.
 
 **VI**
 1. Ở trang Projects nhấn **Create First Project** (hoặc **+ New** khi đã có dự án).
-2. Điều hướng dự án gồm: **Script → Characters & Voices → Voice Designer → Editor → Result → Episode**, cùng các mục **Dataset**, **Training**, **Setup**.
+2. Điều hướng dự án gồm: **Script → Characters & Voices → Voice Designer → Editor → Result → Episode**, cùng mục **Setup**.
 3. Vào **Script**, nhập/dán văn thuyết; hệ thống chia thành các đoạn (chunks).
 4. Vào **Characters & Voices** để tạo nhân vật và gán giọng (có thử nghiệm A/B và lịch sử lần thu).
 5. Vào **Editor** để kết xuất từng đoạn thành giọng nói; nhãn trên Editor hiển thị số đoạn đã kết xuất/tổng số.
@@ -123,8 +123,8 @@ The export set covers:
 - **VI**: Sidecar cục bộ tùy chọn (`engine\router.py`) mặc định dùng edge-tts. Khởi động bằng `scripts\start-sidecar.ps1` — script tự kiểm tra/cài `fastapi`, `uvicorn`, `edge-tts` bằng `pip install --user` và kiểm tra `/health`. Nếu backend không tổng hợp được, nó trả 503 kèm `install_hint` thay vì im lặng phát sóng sine.
 
 ### Sidecar port / cổng sidecar
-- **EN**: The sidecar listens on `127.0.0.1:4200` by default. If the port is occupied, `start-sidecar.ps1` warns you. The app's `SidecarUrl` in config must match (`http://127.0.0.1:4200`). Check with: `Invoke-RestMethod http://127.0.0.1:4200/health`.
-- **VI**: Sidecar mặc định nghe tại `127.0.0.1:4200`. Nếu cổng bị chiếm, `start-sidecar.ps1` sẽ cảnh báo. `SidecarUrl` trong cấu hình ứng dụng phải khớp (`http://127.0.0.1:4200`). Kiểm tra: `Invoke-RestMethod http://127.0.0.1:4200/health`.
+- **EN**: The sidecar listens on `127.0.0.1:4200` by default. If the port is occupied, `start-sidecar.ps1` warns you. The TTS Base URL in Setup must point at the same port if you use the sidecar for TTS. Check with: `Invoke-RestMethod http://127.0.0.1:4200/health`.
+- **VI**: Sidecar mặc định nghe tại `127.0.0.1:4200`. Nếu cổng bị chiếm, `start-sidecar.ps1` sẽ cảnh báo. Nếu dùng sidecar để đọc TTS, TTS Base URL trong Setup phải trỏ đúng cổng đó. Kiểm tra: `Invoke-RestMethod http://127.0.0.1:4200/health`.
 
 ### TTS test fails / Kiểm tra TTS thất bại
 - **EN**: Confirm the key belongs to the selected provider (an ElevenLabs key will not work against an OpenAI-compatible Base URL). Verify the model name and that the provider key has quota. Re-run **Test TTS Connection** in Setup after any change.
